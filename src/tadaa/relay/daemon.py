@@ -11,7 +11,7 @@ from tadaa.cc1101 import radio
 from tadaa.cc1101.config import RadioConfig, SCAN_CONFIGS
 from tadaa.cc1101.driver import CC1101Driver
 from tadaa.cc1101.registers import StatusReg
-from tadaa.packets.fcs import fcs_ok
+from tadaa.packets.fcs import crc_kind
 from tadaa.packets.ieee802154 import FrameType, MACFrame, parse_mac_frame
 from tadaa.relay.dedup import DeduplicationBuffer
 from tadaa.relay.metrics import DUTY_WINDOW_S, RelayStats
@@ -81,7 +81,7 @@ class RelayDaemon:
         ratio, n = self.stats.fcs_ratio()
         return n >= self.FCS_AUTO_MIN_SAMPLE and ratio is not None and ratio >= self.FCS_AUTO_MIN_RATIO
 
-    def process_packet(self, raw: bytes, rssi_dbm: float, lqi: int = 0) -> str:
+    def process_packet(self, raw: bytes, rssi_dbm: float, lqi: int = 0, crc_ok: bool = False) -> str:
         """Decide what to do with one received packet.
 
         Returns the outcome: "queued", or the reason it was not relayed
@@ -93,6 +93,8 @@ class RelayDaemon:
         st.inc("rx_packets")
         st.last_rx_at = now_wall
         st.last_rssi = rssi_dbm
+        kind = "chip" if crc_ok else crc_kind(raw)
+        st.note_raw(raw, rssi_dbm, kind)
 
         try:
             frame = parse_mac_frame(raw)
@@ -100,7 +102,7 @@ class RelayDaemon:
             st.inc("rx_invalid")
             return "invalid"
 
-        ok = fcs_ok(raw)
+        ok = kind is not None
         st.note_fcs(ok)
         if not ok and self.fcs_enforced():
             st.inc("rx_fcs_bad")
@@ -256,7 +258,7 @@ class RelayDaemon:
             self.stats.inc(f"rx_{exc.kind}")
             return True
         if pkt is not None:
-            self.process_packet(pkt.raw, pkt.rssi_dbm, pkt.lqi)
+            self.process_packet(pkt.raw, pkt.rssi_dbm, pkt.lqi, pkt.crc_ok)
             return True
         return self._send_due()
 

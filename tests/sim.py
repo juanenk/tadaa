@@ -41,6 +41,7 @@ class AirPacket:
     delivered: int = 0     # bytes of (len+raw) already put in the FIFO
     done: bool = False
     heard: bool | None = None
+    crc_ok: bool = False   # chip CRC_OK bit the receiver reports (sender used the CC1101 CRC)
 
 
 @dataclass
@@ -64,8 +65,8 @@ class SimCC1101:
         self._reset()
 
     # -------------------------------------------------------------- public helpers
-    def send_on_air(self, raw: bytes, at: float | None = None, rssi_raw: int = 0xD0) -> AirPacket:
-        p = AirPacket(start=self.clock.t if at is None else at, raw=raw, rssi_raw=rssi_raw)
+    def send_on_air(self, raw: bytes, at: float | None = None, rssi_raw: int = 0xD0, crc_ok: bool = False) -> AirPacket:
+        p = AirPacket(start=self.clock.t if at is None else at, raw=raw, rssi_raw=rssi_raw, crc_ok=crc_ok)
         self.air.append(p)
         return p
 
@@ -227,7 +228,7 @@ class SimCC1101:
                     break
             if not p.done and p.delivered == len(data) and now >= first_byte_at + len(data) * bs:
                 self._push(p.rssi_raw)
-                self._push(0x80 | 0x30)
+                self._push((0x80 if p.crc_ok else 0) | 0x30)
                 p.done = True
                 if self.state == MarcState.RX and self._rxoff() == 0:
                     self.state = MarcState.IDLE

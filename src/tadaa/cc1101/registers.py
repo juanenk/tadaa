@@ -163,6 +163,7 @@ class MarcState(IntEnum):
 # ---------------------------------------------------------------------------
 PKTCTRL0_FIXED_LENGTH    = 0x00  # Fixed packet length mode
 PKTCTRL0_VARIABLE_LENGTH = 0x01  # Variable packet length mode
+PKTCTRL0_CRC_EN = 0x04  # Chip CRC: checked on RX (CRC_OK bit), appended on TX
 PKTCTRL0_INFINITE_LENGTH  = 0x02  # Infinite packet length mode
 PKTCTRL0_WHITENING       = 0x40  # Data whitening on
 

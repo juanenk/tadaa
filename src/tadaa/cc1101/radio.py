@@ -31,6 +31,7 @@ from tadaa.cc1101.registers import (
     MCSM1_STAY_IN_RX,
     PA_868_10DBM,
     PKTCTRL0_VARIABLE_LENGTH,
+    PKTCTRL0_CRC_EN,
     PKTCTRL1_APPEND_STATUS,
 )
 
@@ -61,6 +62,7 @@ class RxPacket:
     raw: bytes
     rssi_dbm: float
     lqi: int
+    crc_ok: bool = False
 
 
 class RxError(Exception):
@@ -87,7 +89,10 @@ def configure(driver, cfg: RadioConfig, *, pa: int = PA_868_10DBM, reset: bool =
     w(ConfigReg.FIFOTHR, 0x07)
     w(ConfigReg.PKTLEN, MAX_FRAME_LEN)
     w(ConfigReg.PKTCTRL1, PKTCTRL1_APPEND_STATUS)
-    w(ConfigReg.PKTCTRL0, PKTCTRL0_VARIABLE_LENGTH)
+    # Chip CRC on: Tado's own radio is a CC110L, whose packet handler appends this CRC.
+    # On RX the chip checks it (CRC_OK) and drops it; on TX it appends it again, so a
+    # relayed frame is byte-identical on air. Harmless if a sender does not use it.
+    w(ConfigReg.PKTCTRL0, PKTCTRL0_VARIABLE_LENGTH | PKTCTRL0_CRC_EN)
     w(ConfigReg.CHANNR, 0x00)
     w(ConfigReg.FSCTRL1, 0x06)
     w(ConfigReg.FSCTRL0, 0x00)
@@ -212,12 +217,13 @@ def read_packet(driver, *, timeout_s: float = 0.06, max_len: int = MAX_FRAME_LEN
     raw = bytes(buf[:length])
     rssi = driver.rssi_to_dbm(buf[length])
     lqi = buf[length + 1] & 0x7F
-    return RxPacket(raw=raw, rssi_dbm=rssi, lqi=lqi)
+    crc_ok = bool(buf[length + 1] & 0x80)
+    return RxPacket(raw=raw, rssi_dbm=rssi, lqi=lqi, crc_ok=crc_ok)
 
 
 def airtime_s(frame_len: int, baud: int, preamble_bytes: int = 4) -> float:
-    """On-air time of one transmitted frame: preamble + sync + length + payload."""
-    return (preamble_bytes + 2 + 1 + frame_len) * 8 / baud
+    """On-air time of one transmitted frame: preamble + sync + length + payload + chip CRC."""
+    return (preamble_bytes + 2 + 1 + frame_len + 2) * 8 / baud
 
 
 def transmit(driver, raw: bytes, *, baud: int, poll_s: float = 0.0005) -> None:

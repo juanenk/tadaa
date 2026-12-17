@@ -179,6 +179,18 @@ def test_daemon_does_not_relay_corrupted_frames_once_fcs_is_in_use(env):
     assert d.stats.counters["rx_fcs_bad"] == 1
 
 
+def test_daemon_accepts_frames_with_chip_crc(env):
+    """Tado's CC110L appends the chip CRC instead of an 802.15.4 FCS: CRC_OK counts as valid."""
+    clock, sim, drv = env
+    d = make_daemon(drv, fcs_mode="on")
+    body = bytes(frame(seq=9))[:-2]  # no 802.15.4 FCS
+    sim.send_on_air(body, crc_ok=True)
+    pump(clock, d, 0.1)
+    assert d.stats.counters["rx_fcs_bad"] == 0
+    assert d.stats.crc_kinds["chip"] == 1
+    assert len(sim.sent) == 1 and sim.sent[0] == body
+
+
 def test_fcs_auto_mode_switches_on_with_fcs_traffic(env):
     clock, sim, drv = env
     d = make_daemon(drv)
