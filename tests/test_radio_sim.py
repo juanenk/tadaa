@@ -13,7 +13,9 @@ from tadaa.relay.settings import RelaySettings
 
 from sim import Clock, SimCC1101
 
-CFG = SCAN_CONFIGS[0]
+# Most tests exercise the generic IEEE 802.15.4 path: use the upstream preset (16/16 sync).
+CFG = next(c for c in SCAN_CONFIGS if c.name == "tado_primary_gfsk_38k4")
+TADO_CFG = SCAN_CONFIGS[0]
 
 
 def frame(seq=1, src=0x1001, dst=0x0000, pan=0x1A2B, payload=b"\x41\x60\x00\x00", ftype=1):
@@ -291,3 +293,13 @@ def test_noise_creates_no_devices(env):
     sim.send_on_air(bytes.fromhex("b451b209f813ad639358a88878d59bb1"))  # random bytes, no CRC
     pump(clock, d, 0.1)
     assert d.stats.devices == {} and sim.sent == []
+
+
+def test_tado_config_ignores_lucky_802154_fcs(env):
+    """With the Tado config only the chip CRC counts, even if a corrupted frame's last bytes match an FCS."""
+    clock, sim, drv = env
+    d = RelayDaemon(drv, TADO_CFG, settings=RelaySettings(fcs_mode="on"))
+    d.configure_radio()
+    sim.send_on_air(bytes(frame(seq=3)))  # valid 802.15.4 FCS, no chip CRC
+    pump(clock, d, 0.1)
+    assert d.stats.crc_kinds["802154"] == 0 and sim.sent == [] and d.stats.devices == {}

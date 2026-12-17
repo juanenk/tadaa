@@ -8,6 +8,10 @@ from tadaa.relay.daemon import RelayDaemon, RelayStats
 from tadaa.relay.metrics import addr_str
 from tadaa.relay.settings import RelaySettings
 
+from tadaa.cc1101.config import SCAN_CONFIGS
+
+# These tests use generic IEEE 802.15.4 frames: the upstream preset, which accepts their FCS.
+LEGACY = next(c for c in SCAN_CONFIGS if c.name == "tado_primary_gfsk_38k4")
 PACKET = add_fcs(b"\x41\x88\x05\x34\x12\x01\x00\x02\x00\xAA\xBB")
 
 
@@ -19,24 +23,24 @@ def test_relay_stats_initial():
 
 
 def test_process_new_packet_is_queued(fake_spi):
-    daemon = RelayDaemon(CC1101Driver(spi=fake_spi))
+    daemon = RelayDaemon(CC1101Driver(spi=fake_spi), LEGACY)
     assert daemon.process_packet(PACKET, rssi_dbm=-70.0) == "queued"
 
 
 def test_process_duplicate(fake_spi):
-    daemon = RelayDaemon(CC1101Driver(spi=fake_spi))
+    daemon = RelayDaemon(CC1101Driver(spi=fake_spi), LEGACY)
     daemon.process_packet(PACKET, rssi_dbm=-70.0)
     assert daemon.process_packet(PACKET, rssi_dbm=-70.0) == "duplicate"
     assert daemon.stats.counters["duplicates"] == 1
 
 
 def test_invalid_frame(fake_spi):
-    daemon = RelayDaemon(CC1101Driver(spi=fake_spi))
+    daemon = RelayDaemon(CC1101Driver(spi=fake_spi), LEGACY)
     assert daemon.process_packet(b"\x01", rssi_dbm=-70.0) == "invalid"
 
 
 def test_tracks_devices_with_readable_addresses(fake_spi):
-    daemon = RelayDaemon(CC1101Driver(spi=fake_spi))
+    daemon = RelayDaemon(CC1101Driver(spi=fake_spi), LEGACY)
     daemon.process_packet(PACKET, rssi_dbm=-70.0)
     devs = {d["addr"]: d for d in daemon.stats.to_dict()["devices"]}
     assert "0002" in devs and devs["0002"]["rx"] == 1
@@ -45,7 +49,7 @@ def test_tracks_devices_with_readable_addresses(fake_spi):
 
 
 def test_strong_signal_skip(fake_spi):
-    daemon = RelayDaemon(CC1101Driver(spi=fake_spi), settings=RelaySettings(rssi_skip_dbm=-50))
+    daemon = RelayDaemon(CC1101Driver(spi=fake_spi), LEGACY, settings=RelaySettings(rssi_skip_dbm=-50))
     assert daemon.process_packet(PACKET, rssi_dbm=-40.0) == "strong"
 
 

@@ -96,7 +96,9 @@ class RelayDaemon:
         st.inc("rx_packets")
         st.last_rx_at = now_wall
         st.last_rssi = rssi_dbm
-        kind = "chip" if crc_ok else crc_kind(raw)
+        # Tado only uses the chip CRC: a 16-bit FCS that happens to match on a corrupted
+        # frame (1 in 65536, so a few a day with this much traffic) must not count.
+        kind = "chip" if crc_ok else (None if self._config.sync_mode == 3 else crc_kind(raw))
         st.note_raw(raw, rssi_dbm, kind, freq_off_hz)
 
         ok = kind is not None
