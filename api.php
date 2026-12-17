@@ -92,7 +92,7 @@ function ingest(array $s): never {
         $delta['relayed'] = $dv('relayed');
         $delta['dup'] = $dv('duplicates');
         $delta['invalid'] = $dv('rx_invalid') + $dv('rx_fcs_bad');
-        $delta['skipped'] = $dv('skipped_paused') + $dv('skipped_pan') + $dv('skipped_strong') + $dv('skipped_duty') + $dv('skipped_ack') + $dv('skipped_stale');
+        $delta['skipped'] = $dv('skipped_paused') + $dv('skipped_pan') + $dv('skipped_strong') + $dv('skipped_duty') + $dv('skipped_duty_calls') + $dv('skipped_ack') + $dv('skipped_stale');
         $delta['lost'] = $dv('rx_overflow') + $dv('rx_timeout') + $dv('rx_bad_length') + $dv('tx_errors');
         $delta['recoveries'] = $dv('recoveries') + $dv('reinits');
         $delta['errors'] = $dv('errors');

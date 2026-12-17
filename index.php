@@ -158,6 +158,8 @@ page_head('Panel', csrf_token()); ?>
     <div class="k">Ajustes del relay</div>
     <div class="form2">
       <label>Límite de emisión (% de la hora)<input type="number" id="s_duty" min="0.05" max="1" step="0.05"></label>
+      <label>Parte del límite para las llamadas cortas del puente (%)<input type="number" id="s_calls" min="10" max="100" step="5"></label>
+      <label class="inline"><input type="checkbox" id="s_nolimit"> Sin límite de emisión (solo para pruebas: en la UE no se puede pasar del 1 %)</label>
       <label>No reenviar si llega más fuerte que (dBm)<input type="number" id="s_rssi" min="-100" max="0" step="1" placeholder="desactivado"></label>
       <label>Solo la red (PAN) <select id="s_pan"></select></label>
       <label>Comprobación de errores (FCS) <select id="s_fcs"><option value="auto">Automática</option><option value="on">Siempre</option><option value="off">Nunca</option></select></label>

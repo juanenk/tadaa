@@ -179,7 +179,8 @@ function evaluate_alerts(?int $now = null): array {
                 $st = $r['radio_state'] ?? 'RX';
                 if (!in_array($st, ['RX', 'RX_END', 'RX_RST', 'TXRX_SWITCH', 'init'], true)) $want['radio'] = "La radio está en un estado anómalo ($st)";
                 $lim = (float)($r['settings']['duty_limit_pct'] ?? 0.9);
-                if ((float)($r['duty']['pct_last_hour'] ?? 0) >= $lim * 0.97) $want['duty'] = 'Se ha alcanzado el límite de emisión (' . $lim . ' % de la última hora): el relay deja de reenviar';
+                if (!empty($r['settings']['duty_unlimited'])) $want['duty_off'] = 'Límite de emisión desactivado (modo pruebas): recuerda volver a activarlo';
+                elseif ((float)($r['duty']['pct_last_hour'] ?? 0) >= $lim * 0.97) $want['duty'] = 'Se ha alcanzado el límite de emisión (' . $lim . ' % de la última hora): el relay deja de reenviar también los mensajes';
                 if (!empty($r['settings']['paused'])) $want['paused'] = 'El relay está en pausa: escucha pero no reenvía';
             }
             $sys = $d['system'] ?? [];
