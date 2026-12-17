@@ -152,11 +152,16 @@ function ingest_devices(array $r, int $started, int $now): void {
     $hour = $now - $now % 3600;
     // Hasta encontrar la configuración real de Tado (50 kBd, sync D391) el relay solo oía ruido,
     // y cada paquete de ruido creaba un «dispositivo». Se borran una vez los que no tienen nombre.
-    if (($r['radio_config']['name'] ?? '') === 'tado_gfsk_50k' && !kv_get('purged_noise')) {
+    // Lo mismo al pasar a leer bien las tramas largas (sincronización 30/32): las direcciones
+    // cortas ahora se leen en el orden correcto y las tramas largas ya no crean dispositivos falsos.
+    $rc = $r['radio_config'] ?? [];
+    $purge = ($rc['name'] ?? '') === 'tado_gfsk_50k' ? ((int)($rc['sync_mode'] ?? 2) === 3 ? 'purged_v2' : 'purged_noise') : null;
+    if ($purge && !kv_get($purge)) {
         $pdo->exec("DELETE FROM dev_hour WHERE addr IN (SELECT addr FROM devices WHERE name IS NULL OR name = '')");
         $n = $pdo->exec("DELETE FROM devices WHERE name IS NULL OR name = ''");
-        kv_set('purged_noise', $now);
-        add_event("Configuración de radio de Tado encontrada: borrados $n dispositivos falsos creados por el ruido", 'ok', $now);
+        kv_set('purged_noise', $now); kv_set($purge, $now);
+        add_event($purge === 'purged_v2' ? "Formato de las tramas de Tado corregido: lista de dispositivos reiniciada ($n)"
+            : "Configuración de radio de Tado encontrada: borrados $n dispositivos falsos creados por el ruido", 'ok', $now);
     }
     $get = $pdo->prepare('SELECT * FROM devices WHERE addr = ?');
     foreach (($r['devices'] ?? []) as $dv) {
