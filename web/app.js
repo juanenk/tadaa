@@ -36,11 +36,16 @@ function statusOf(ts, now) {
 }
 // Estado de un aparato: no basta con «cuándo se le oyó». Si el puente lo está llamando
 // y no se le oye contestar, es justo el caso de una válvula que se queda sin conexión.
+const FAR_RSSI = -92;  // dBm medios por debajo de los cuales el relay apenas le oye
 function devStatus(d, now) {
   const heard = d.last_seen ? now - d.last_seen : Infinity;
   const called = d.last_to ? now - d.last_to : Infinity;
   if (d.role !== 'bridge') {
     if (heard < 900) return {c: 'var(--acc)', k: 'ok', t: 'contesta'};
+    // Con señal muy débil en el relay, no oírle contestar no significa que no conteste al
+    // puente: probablemente está lejos de la Raspberry Pi y cerca del puente.
+    if (d.rssi_avg != null && d.rssi_avg <= FAR_RSSI && d.last_seen && heard < 6 * 3600)
+      return {c: 'var(--mut)', k: 'far', t: 'lejos del relay'};
     if (called < 900 && d.last_to > (d.last_seen || 0) + 120) return {c: 'var(--bad)', k: 'bad', t: 'no contesta'};
     if (!d.last_seen && d.last_to) return {c: 'var(--mut)', k: 'none', t: 'no se le oye'};
   }
