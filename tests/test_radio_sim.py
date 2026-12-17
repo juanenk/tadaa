@@ -458,3 +458,30 @@ def test_exchanges_count_repeats_and_replies(env):
     assert (v["dn_msgs"], v["dn_tx"], v["dn_ok"]) == (2, 3, 1)
     assert (v["up_msgs"], v["up_tx"], v["up_ok"]) == (1, 1, 1)
     assert v["ack_q_last"] == 0xC3
+
+
+def test_parse_tado_encrypted_message_with_short_source():
+    from tadaa.packets.tado import parse_tado
+    from tadaa.relay.metrics import addr_str
+    f = parse_tado(bytes.fromhex("69ec5a60f5493107c51b00eba9713107d06a3594a841dce200153fddc82c837d086783b44bc6e871"))
+    assert (addr_str(f.src_addr), addr_str(f.dest_addr), len(f.payload)) == ("a9eb", "f560", 24)
+
+
+def test_real_exchanges_are_counted():
+    from tadaa.packets.tado import parse_tado
+    from tadaa.relay.metrics import RelayStats
+    frames = [(0, "69ec589b39853107c51b00eba97131073896617e1e787f57bfe1dd04d8685a869536877bc4df5575"),
+              (0, "42ee58eba9713107c51b009b39853107c51b00040d9400350c803f4f53"),
+              (3, "69ec5a60f5493107c51b00eba9713107d06a3594a841dce200153fddc82c837d086783b44bc6e871"),
+              (3, "42ee5aeba9713107c51b0060f5493107c51b00040dad00350c803f062f"),
+              (4, "69ec5c7d0f723107c51b00eba97131071c69d0dd4bced759b4f31942d9e32d9146300e08ec7aae98"),
+              (7, "69ec5c7d0f723107c51b00eba97131071c69d0dd48ced759b4f31942d9e32d9146300e08ec7aae98"),
+              (7, "42ee5ceba9713107c51b007d0f723107c51b00040db000350c803fa483"),
+              (60, "69ec5d7d0f723107c51b00eba9713107241463d0d7855e099e523539a2eb8c22fad7448c7340f22a")]
+    st = RelayStats()
+    for t, h in frames:
+        st.track(parse_tado(bytes.fromhex(h)), -80, 0, 1000 + t)
+    d = st.devices
+    assert (d["399b"].dn_msgs, d["399b"].dn_ok) == (1, 1)
+    assert (d["f560"].dn_msgs, d["f560"].dn_ok) == (1, 1)
+    assert (d["0f7d"].dn_msgs, d["0f7d"].dn_tx, d["0f7d"].dn_ok) == (1, 2, 1)   # repeated once, then answered
