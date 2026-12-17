@@ -72,6 +72,7 @@ else
   git clone --quiet "$REPO" "$DEST"
   chown -R tadaa:tadaa "$DEST"
 fi
+sudo -u tadaa git -C "$DEST" config core.fileMode false
 chmod +x "$DEST/deploy/"*.sh
 
 echo "== Python environment"
