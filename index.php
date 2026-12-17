@@ -230,7 +230,7 @@ function page_head(string $title, string $csrf = ''): void { ?>
 <?php if ($csrf) echo '<meta name="csrf" content="' . h($csrf) . '">'; ?>
 <link rel="icon" href="icon.svg">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="theme-color" content="#0d110f">
+<meta name="theme-color" content="#ff9800">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="app.css?v=<?= filemtime(__DIR__ . '/app.css') ?>">

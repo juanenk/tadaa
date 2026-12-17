@@ -91,24 +91,30 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
 });
 
 // ================================================================== MAPA
-const W = 1000, H = 640, RELAY_DEF = [500, 330];
+const W = 1000, H = 640, RELAY_DEF = [420, 320];
 
 function visibleDevices() {
   return S.devices.filter(d => !d.hidden || $('showhidden').checked);
 }
 
 function defaultLayout(devs, relayPos) {
-  // El puente a la izquierda; el resto en abanico a la derecha del relay.
+  // El puente a la izquierda del relay; el resto en columnas a la derecha, sin solaparse:
+  // primero los aparatos a los que ayuda el relay (★), luego los que tienen nombre
+  // (por orden alfabético) y al final los que aún no se han identificado.
   const out = {};
-  const others = devs.filter(d => d.role !== 'bridge');
-  devs.filter(d => d.role === 'bridge').forEach((d, i) => out[d.addr] = [140, relayPos[1] + i * 90]);
-  const n = others.length;
+  devs.filter(d => d.role === 'bridge').forEach((d, i) => out[d.addr] = [120, relayPos[1] - 40 + i * 150]);
+  const rank = d => (helped(d) ? 0 : d.name ? 1 : 2);
+  const others = devs.filter(d => d.role !== 'bridge')
+    .sort((a, b) => rank(a) - rank(b) || (a.name || a.addr).localeCompare(b.name || b.addr, 'es'));
+  const cols = others.length > 10 ? 3 : 2;
+  const perCol = Math.max(1, Math.ceil(others.length / cols));
+  const xs = cols === 3 ? [620, 770, 920] : [660, 880];
+  const top = 70, step = Math.min(150, (H - 2 * top) / Math.max(1, perCol - 1));
   others.forEach((d, i) => {
-    const ring = n > 9 ? i % 2 : 0;
-    const t = n === 1 ? 0.5 : i / (n - 1);
-    const ang = (-70 + 140 * t) * Math.PI / 180;
-    const rx = ring ? 250 : 370, ry = ring ? 170 : 255;
-    out[d.addr] = [relayPos[0] + Math.cos(ang) * rx, relayPos[1] + Math.sin(ang) * ry];
+    const c = Math.floor(i / perCol), r = i % perCol;
+    const n = Math.min(perCol, others.length - c * perCol);
+    const y0 = H / 2 - (n - 1) * step / 2;  // centrar cada columna
+    out[d.addr] = [xs[c], y0 + r * step];
   });
   return out;
 }
@@ -190,7 +196,7 @@ function renderMap() {
 
   // Relay
   const relayOk = S.online && !S.alerts.some(a => ['deaf', 'radio', 'relay_down'].includes(a.k));
-  const rc = !S.d ? 'var(--mut)' : !S.online ? 'var(--bad)' : relayOk ? 'var(--acc)' : 'var(--warn)';
+  const rc = !S.d ? 'var(--mut)' : !S.online ? 'var(--bad)' : relayOk ? 'var(--gold)' : 'var(--warn)';
   const rg = node('relay', rp, 38, rc, 'relay', 'Relay', S.d ? (S.online ? 'recibidos hoy ' + nf(S.today.rx) : 'sin conexión') : '', svg);
   if (relayOk && now - (S.d?.relay?.last_rx_at || 0) < 120) {
     const pc = el('circle', {cx: 0, cy: 0, r: 40, fill: 'none', stroke: rc, 'stroke-width': 2}, rg);
@@ -217,7 +223,7 @@ function node(id, p, r, color, role, label, sub, svg) {
   const g = el('g', {class: 'node' + (sel === id ? ' sel' : ''), transform: `translate(${p[0].toFixed(1)},${p[1].toFixed(1)})`}, svg);
   g.dataset.id = id;
   el('circle', {r: r + 7, class: 'halo', stroke: color}, g);
-  el('circle', {r, class: 'body', fill: '#1b231e', stroke: color}, g);
+  el('circle', {r, class: 'body', stroke: color}, g);
   const s = r / 20;
   el('path', {d: ICONS[role] || ICONS.unknown, class: 'ic', transform: `translate(${-12 * s},${-12 * s}) scale(${s})`}, g);
   el('text', {y: r + 22}, g).textContent = label.length > 22 ? label.slice(0, 21) + '…' : label;
