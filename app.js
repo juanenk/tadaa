@@ -456,7 +456,7 @@ document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = async () => {
     reboot: '¿Reiniciar la Raspberry? Tardará un minuto en volver.',
     update: '¿Actualizar el software desde GitHub y reiniciar el relay?'}[t];
   if (ask && !confirm(ask)) return;
-  const id = await sendCmd(t, t === 'logs' ? {lines: 150} : {});
+  const id = await sendCmd(t, t === 'logs' ? {lines: 150, ...(b.dataset.unit ? {unit: b.dataset.unit} : {})} : {});
   if (id && t === 'logs') waitOutput(id);
 });
 $('pausebtn').onclick = () => sendCmd('settings', {paused: !S.d?.relay?.settings?.paused});
