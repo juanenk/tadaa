@@ -226,7 +226,7 @@ function node(id, p, r, color, role, label, sub, svg) {
   el('circle', {r, class: 'body', stroke: color}, g);
   const s = r / 20;
   el('path', {d: ICONS[role] || ICONS.unknown, class: 'ic', transform: `translate(${-12 * s},${-12 * s}) scale(${s})`}, g);
-  el('text', {y: r + 22}, g).textContent = label.length > 22 ? label.slice(0, 21) + '…' : label;
+  el('text', {y: r + 22}, g).textContent = label.length > 26 ? label.slice(0, 25) + '…' : label;
   if (sub) el('text', {y: r + 39, class: 'sub'}, g).textContent = sub;
   g.addEventListener('pointerdown', ev => onNodeDown(ev, id, g));
   g.addEventListener('click', () => { if (!editing && !g.dataset.moved) selectDevice(id); });
