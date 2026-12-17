@@ -1,0 +1,5 @@
+{
+  "url": "https://tado.hotelperros.com/api.php",
+  "token": "PEGA-AQUI-LA-CLAVE-DEL-EQUIPO",
+  "interval_s": 30
+}

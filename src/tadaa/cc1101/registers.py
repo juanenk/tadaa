@@ -12,6 +12,21 @@ WRITE_BURST  = 0x40  # R/W=0, Burst=1
 
 # FIFO access address (used with burst bit)
 FIFO_ADDR = 0x3F
+# PA power table address (used with burst bit)
+PATABLE_ADDR = 0x3E
+# Hardware FIFO size (RX and TX each)
+FIFO_SIZE = 64
+
+# MCSM1: CCA_MODE=11 (default), RXOFF_MODE=11 (stay in RX), TXOFF_MODE=11 (go to RX)
+MCSM1_STAY_IN_RX = 0x3F
+# MCSM0: FS_AUTOCAL=01 (calibrate IDLE->RX/TX), PO_TIMEOUT=10 (default)
+MCSM0_AUTOCAL = 0x18
+# PKTCTRL1: append status bytes (RSSI, LQI/CRC_OK), no address check
+PKTCTRL1_APPEND_STATUS = 0x04
+# IOCFG0 = 0x06: asserts on sync word, de-asserts at end of packet
+IOCFG_SYNC_TO_EOP = 0x06
+# PA setting for ~+10 dBm at 868 MHz (TI DN013), inside the 25 mW EU limit
+PA_868_10DBM = 0xC0
 
 # ---------------------------------------------------------------------------
 # Configuration registers  (0x00 – 0x2E)

@@ -4,6 +4,19 @@ Tado V3+ smart radiator valves communicate with a single Internet Bridge over 86
 
 **Tadaa** is a transparent 868 MHz relay that extends range by receiving and retransmitting Tado packets using a Raspberry Pi and a CC1101 radio module.
 
+> **Este fork** ([juanenk/tadaa](https://github.com/juanenk/tadaa)) corrige fallos del relay original y añade
+> un panel web con mapa de dispositivos y avisos por Telegram:
+>
+> - Lee cada paquete solo cuando ha llegado entero (antes se leía a medias y se retransmitía corrupto) y admite tramas de más de 64 bytes.
+> - La radio vuelve sola a escuchar tras cada paquete y se recupera de cualquier estado anómalo (antes se quedaba sorda tras un duplicado).
+> - Calibración del sintetizador y registros completos de TI para 868 MHz / 38,4 kBd; potencia de emisión explícita.
+> - Comprobación del FCS de 802.15.4, filtro por red (PAN), límite del 1 % de emisión, no reenvía ACK tardíos y espera a que el canal esté libre.
+> - Estadísticas por dispositivo, `/health` real, ajustes en caliente (`POST /settings`), watchdog de systemd y usuario sin privilegios.
+> - `tadaa-agent` envía el estado a la web (`web/`, PHP + SQLite) y ejecuta sus órdenes. Ver [web/LEEME.md](web/LEEME.md).
+> - Simulador del CC1101 a tiempo real en `tests/sim.py` para probar todo esto sin hardware.
+>
+> Instalación en la Raspberry: `sudo bash deploy/instalar.sh CLAVE_DEL_EQUIPO`.
+
 ## How It Works
 
 ```

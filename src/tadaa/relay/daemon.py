@@ -1,256 +1,272 @@
-"""Relay daemon: receives packets via CC1101, deduplicates, and retransmits."""
+"""Relay daemon: receives packets via CC1101, filters, deduplicates and retransmits."""
 
 from __future__ import annotations
 
+import logging
 import random
 import time
-import logging
-import threading
-from dataclasses import dataclass, field
+from collections import deque
 
-from tadaa.cc1101.driver import CC1101Driver
+from tadaa.cc1101 import radio
 from tadaa.cc1101.config import RadioConfig, SCAN_CONFIGS
-from tadaa.cc1101.registers import (
-    ConfigReg,
-    Strobe,
-    MarcState,
-    PKTCTRL0_VARIABLE_LENGTH,
-)
+from tadaa.cc1101.driver import CC1101Driver
+from tadaa.cc1101.registers import StatusReg
+from tadaa.packets.fcs import fcs_ok
+from tadaa.packets.ieee802154 import FrameType, MACFrame, parse_mac_frame
 from tadaa.relay.dedup import DeduplicationBuffer
-from tadaa.packets.ieee802154 import parse_mac_frame
+from tadaa.relay.metrics import DUTY_WINDOW_S, RelayStats
+from tadaa.relay.settings import RelaySettings
+from tadaa.relay import systemd
 
 log = logging.getLogger(__name__)
 
-# Alias so the rest of the file can use the friendly name from the spec comment.
-MARCSTATE_RXFIFO_OVERFLOW = MarcState.RXFIFO_OVERFLOW
-
-
-@dataclass
-class RelayStats:
-    packets_relayed: int = 0
-    packets_dropped: int = 0
-    errors: int = 0
-    last_rssi: float = 0.0
-    start_time: float = field(default_factory=time.monotonic)
-    known_devices: set[str] = field(default_factory=set)
-    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
-
-    def to_dict(self) -> dict:
-        with self._lock:
-            uptime = time.monotonic() - self.start_time
-            hours = int(uptime // 3600)
-            minutes = int((uptime % 3600) // 60)
-            seconds = int(uptime % 60)
-            return {
-                "uptime": f"{hours}h {minutes}m {seconds}s",
-                "uptime_seconds": int(uptime),
-                "packets_relayed": self.packets_relayed,
-                "packets_dropped": self.packets_dropped,
-                "last_packet_rssi": self.last_rssi,
-                "known_devices": sorted(self.known_devices),
-                "errors": self.errors,
-            }
+__all__ = ["RelayDaemon", "RelayStats"]
 
 
 class RelayDaemon:
-    """Receive-deduplicate-retransmit daemon for CC1101.
+    """Receive-filter-deduplicate-retransmit daemon for CC1101.
 
     Args:
         driver:       Initialised CC1101Driver instance.
         config:       RadioConfig to program the chip with (defaults to the
                       primary Tado GFSK preset).
+        settings:     Run-time settings (pause, duty limit, filters).
         dedup_ttl_s:  Deduplication window in seconds.
     """
 
     JITTER_MIN_S = 0.005
     JITTER_MAX_S = 0.010
+    #: Drop a queued retransmission if the channel stayed busy this long.
+    STALE_S = 0.08
+    STATE_CHECK_S = 0.5
+    WATCHDOG_S = 10.0
+    SUMMARY_S = 300.0
+    MAX_CONSECUTIVE_ERRORS = 50
+    #: FCS "auto" mode: enforce once this share of frames carries a valid FCS.
+    FCS_AUTO_MIN_RATIO = 0.2
+    FCS_AUTO_MIN_SAMPLE = 50
 
     def __init__(
         self,
         driver: CC1101Driver,
         config: RadioConfig | None = None,
+        settings: RelaySettings | None = None,
         dedup_ttl_s: float = 5.0,
     ) -> None:
         self._driver = driver
         self._config = config or SCAN_CONFIGS[0]
+        self.settings = settings or RelaySettings()
         self._dedup = DeduplicationBuffer(ttl_seconds=dedup_ttl_s)
         self.stats = RelayStats()
+        self.stats.radio_config = {
+            "name": self._config.name,
+            "frequency_hz": self._config.frequency_hz,
+            "data_rate_baud": self._config.data_rate_baud,
+            "sync_word": f"0x{self._config.sync_word:04X}",
+        }
+        self._pending: deque[tuple[float, float, bytes, MACFrame]] = deque()
         self._running = False
+        self._last_reinit = time.monotonic()
 
     # ------------------------------------------------------------------
-    # Core processing
+    # Packet processing
     # ------------------------------------------------------------------
 
-    def process_packet(self, raw: bytes, rssi_dbm: float) -> bool:
-        """Process one received packet.
+    def fcs_enforced(self) -> bool:
+        mode = self.settings.fcs_mode
+        if mode == "on":
+            return True
+        if mode == "off":
+            return False
+        ratio, n = self.stats.fcs_ratio()
+        return n >= self.FCS_AUTO_MIN_SAMPLE and ratio is not None and ratio >= self.FCS_AUTO_MIN_RATIO
 
-        Extracts known device addresses from the MAC frame (best-effort),
-        checks for duplicates, applies jitter, writes the packet into the
-        TX FIFO, strobes STX, waits for the transmission to complete, and
-        returns to RX mode.
+    def process_packet(self, raw: bytes, rssi_dbm: float, lqi: int = 0) -> str:
+        """Decide what to do with one received packet.
 
-        Args:
-            raw:      Raw MAC frame bytes.
-            rssi_dbm: RSSI of the received packet in dBm.
-
-        Returns:
-            True if the packet was relayed, False if it was a duplicate.
+        Returns the outcome: "queued", or the reason it was not relayed
+        ("invalid", "fcs_bad", "duplicate", "paused", "pan", "strong",
+        "ack", "duty").
         """
-        # Track device addresses regardless of dedup decision.
-        self._track_devices(raw)
+        st = self.stats
+        now_wall = time.time()
+        st.inc("rx_packets")
+        st.last_rx_at = now_wall
+        st.last_rssi = rssi_dbm
 
-        self.stats.last_rssi = rssi_dbm
+        try:
+            frame = parse_mac_frame(raw)
+        except (ValueError, IndexError):
+            st.inc("rx_invalid")
+            return "invalid"
+
+        ok = fcs_ok(raw)
+        st.note_fcs(ok)
+        if not ok and self.fcs_enforced():
+            st.inc("rx_fcs_bad")
+            return "fcs_bad"
+
+        st.track(frame, rssi_dbm, lqi, now_wall)
+        s = self.settings
 
         if self._dedup.is_duplicate(raw):
-            self.stats.packets_dropped += 1
-            log.debug("Dropped duplicate packet (%d bytes)", len(raw))
+            st.inc("duplicates")
+            return "duplicate"
+        if s.paused:
+            st.inc("skipped_paused")
+            return "paused"
+        if s.pan_ids:
+            pan = frame.dest_pan_id if frame.dest_pan_id is not None else frame.src_pan_id
+            if pan is None or f"{pan:04x}" not in s.pan_ids:
+                st.inc("skipped_pan")
+                return "pan"
+        if frame.frame_type == FrameType.ACK and not s.relay_acks:
+            st.inc("skipped_ack")
+            return "ack"
+        if s.rssi_skip_dbm is not None and rssi_dbm > s.rssi_skip_dbm:
+            st.inc("skipped_strong")
+            return "strong"
+        air = radio.airtime_s(len(raw), self._config.data_rate_baud)
+        if st.airtime_last_hour() + air > s.duty_limit_pct / 100 * DUTY_WINDOW_S:
+            st.inc("skipped_duty")
+            return "duty"
+
+        now = time.monotonic()
+        due = now + random.uniform(self.JITTER_MIN_S, self.JITTER_MAX_S)
+        self._pending.append((due, now, raw, frame))
+        return "queued"
+
+    def _send_due(self) -> bool:
+        """Transmit the first queued frame if it is due and the channel is free."""
+        if not self._pending:
             return False
-
-        # Jitter to reduce collision risk with the original transmitter.
-        jitter = random.uniform(self.JITTER_MIN_S, self.JITTER_MAX_S)
-        time.sleep(jitter)
-
-        # Build payload: length byte followed by raw frame.
-        payload = bytes([len(raw)]) + raw
-        self._driver.write_tx_fifo(payload)
-        self._driver.strobe(Strobe.STX)
-
-        # Wait for TX to complete (chip transitions back to IDLE/RX).
-        self._wait_tx_complete()
-
-        # Return to receive mode.
-        self._driver.strobe(Strobe.SRX)
-
-        self.stats.packets_relayed += 1
-        log.info("Relayed %d-byte packet (RSSI=%.1f dBm)", len(raw), rssi_dbm)
+        due, queued_at, raw, frame = self._pending[0]
+        now = time.monotonic()
+        if now - queued_at > self.STALE_S:
+            self._pending.popleft()
+            self.stats.inc("skipped_stale")
+            return True
+        if now < due or self._receiving():
+            return False
+        self._pending.popleft()
+        try:
+            radio.transmit(self._driver, raw, baud=self._config.data_rate_baud)
+        except RuntimeError as exc:
+            self.stats.inc("tx_errors")
+            self.stats.error(f"TX: {exc}")
+            log.warning("TX failed: %s", exc)
+            return True
+        self.stats.add_airtime(radio.airtime_s(len(raw), self._config.data_rate_baud))
+        self.stats.inc("relayed")
+        self.stats.last_relay_at = time.time()
+        self.stats.mark_relayed(frame)
+        log.debug("Relayed %d-byte frame", len(raw))
         return True
 
+    def _receiving(self) -> bool:
+        """GDO0 (IOCFG0=0x06) is high while a packet is being received."""
+        return bool(self._driver.read_status_register(StatusReg.PKTSTATUS) & 0x01)
+
     # ------------------------------------------------------------------
-    # Radio configuration
+    # Radio setup and supervision
     # ------------------------------------------------------------------
 
     def configure_radio(self) -> None:
-        """Program CC1101 registers for the chosen RadioConfig."""
-        drv = self._driver
-        cfg = self._config
+        part, version = radio.chip_info(self._driver)
+        self.stats.chip = f"PARTNUM=0x{part:02X} VERSION=0x{version:02X}"
+        if not radio.chip_present(self._driver):
+            raise RuntimeError(
+                f"No CC1101 answers on SPI ({self.stats.chip}). Check the board and that SPI is enabled.")
+        radio.configure(self._driver, self._config)
+        self._pending.clear()
+        self.stats.radio_state = radio.state_name(self._driver.get_marcstate())
+        log.info("Radio configured: %s @ %.3f MHz (%s)", self._config.name,
+                 self._config.frequency_hz / 1e6, self.stats.chip)
 
-        drv.reset()
+    def _check_state(self) -> None:
+        stuck = radio.ensure_rx(self._driver)
+        if stuck is not None:
+            self.stats.inc("recoveries")
+            self.stats.last_recovery = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {stuck}"
+            log.warning("Radio was in %s, back to RX", stuck)
+        self.stats.radio_state = radio.state_name(self._driver.get_marcstate())
 
-        # Packet format: variable length, no whitening.
-        drv.write_register(ConfigReg.PKTCTRL0, PKTCTRL0_VARIABLE_LENGTH)
-
-        # Frequency.
-        drv.set_frequency_hz(cfg.frequency_hz)
-
-        # Data rate + channel filter bandwidth.
-        drate_m, drate_e = cfg.calc_data_rate_regs()
-        drv.write_register(ConfigReg.MDMCFG3, drate_m)
-        # Upper nibble = channel filter BW, lower nibble = data rate exponent.
-        bw_bits = cfg.calc_bandwidth_reg()
-        drv.write_register(ConfigReg.MDMCFG4, (bw_bits << 4) | (drate_e & 0x0F))
-
-        # Modulation + sync mode: enable 16/16 sync word detection.
-        # cfg.modulation only sets bits [6:4]; OR with 0x02 for 16/16 sync
-        # qualifier so the CC1101 filters by sync word in hardware.
-        drv.write_register(ConfigReg.MDMCFG2, cfg.modulation | 0x02)
-
-        # Deviation.
-        dev_m, dev_e = cfg.calc_deviation_regs()
-        drv.write_register(ConfigReg.DEVIATN, (dev_e << 4) | dev_m)
-
-        # Sync word.
-        drv.write_register(ConfigReg.SYNC1, (cfg.sync_word >> 8) & 0xFF)
-        drv.write_register(ConfigReg.SYNC0, cfg.sync_word & 0xFF)
-
-        log.info("Radio configured: %s @ %.3f MHz", cfg.name, cfg.frequency_hz / 1e6)
+    def _check_silence(self) -> None:
+        limit = self.settings.no_rx_reinit_s
+        last = self.stats.last_rx_at or self.stats.started_at
+        mono = time.monotonic()
+        if time.time() - last > limit and mono - self._last_reinit > limit:
+            self._last_reinit = mono
+            self.stats.inc("reinits")
+            log.warning("Nothing received for %d s: re-initialising the radio", limit)
+            self.configure_radio()
 
     # ------------------------------------------------------------------
     # Main loop
     # ------------------------------------------------------------------
 
     def run(self) -> None:
-        """Block forever, relaying packets as they arrive.
-
-        Call ``stop()`` from another thread to terminate cleanly.
-        """
+        """Block until ``stop()``, relaying packets as they arrive."""
         self.configure_radio()
-        self._driver.strobe(Strobe.SRX)
         self._running = True
+        systemd.notify("READY=1")
         log.info("RelayDaemon started")
 
+        next_state = next_wd = next_summary = 0.0
+        consecutive = 0
         try:
             while self._running:
                 try:
-                    self._rx_loop_tick()
+                    worked = self._tick()
+                    now = time.monotonic()
+                    if now >= next_state:
+                        next_state = now + self.STATE_CHECK_S
+                        self._check_state()
+                        self._check_silence()
+                    if now >= next_wd:
+                        next_wd = now + self.WATCHDOG_S
+                        systemd.notify("WATCHDOG=1")
+                    if now >= next_summary:
+                        if next_summary:
+                            self._log_summary()
+                        next_summary = now + self.SUMMARY_S
+                    self.stats.last_tick_at = time.time()
+                    consecutive = 0
+                    if not worked:
+                        time.sleep(0.001)
                 except Exception as exc:  # noqa: BLE001
-                    self.stats.errors += 1
-                    log.error("Error in RX loop: %s", exc)
+                    consecutive += 1
+                    self.stats.error(repr(exc))
+                    log.error("Error in RX loop (%d in a row): %r", consecutive, exc)
+                    if consecutive >= self.MAX_CONSECUTIVE_ERRORS:
+                        raise RuntimeError("Too many consecutive errors, giving up") from exc
+                    time.sleep(min(5.0, 0.05 * 2 ** consecutive))
         finally:
-            self._driver.strobe(Strobe.SIDLE)
+            try:
+                self._driver.strobe(radio.Strobe.SIDLE)
+            except Exception:  # noqa: BLE001
+                pass
+            systemd.notify("STOPPING=1")
             log.info("RelayDaemon stopped")
+
+    def _tick(self) -> bool:
+        try:
+            pkt = radio.read_packet(self._driver)
+        except radio.RxError as exc:
+            self.stats.inc(f"rx_{exc.kind}")
+            return True
+        if pkt is not None:
+            self.process_packet(pkt.raw, pkt.rssi_dbm, pkt.lqi)
+            return True
+        return self._send_due()
 
     def stop(self) -> None:
         """Signal the run loop to exit."""
         self._running = False
 
-    # ------------------------------------------------------------------
-    # Private helpers
-    # ------------------------------------------------------------------
-
-    def _rx_loop_tick(self) -> None:
-        """Single iteration of the receive loop."""
-        drv = self._driver
-
-        # Check for RXFIFO overflow.
-        marcstate = drv.get_marcstate()
-        if marcstate == MARCSTATE_RXFIFO_OVERFLOW:
-            log.warning("RX FIFO overflow — flushing")
-            drv.strobe(Strobe.SIDLE)
-            drv.strobe(Strobe.SFRX)
-            drv.strobe(Strobe.SRX)
-            return
-
-        rx_bytes = drv.get_rx_bytes()
-        if rx_bytes == 0:
-            time.sleep(0.001)
-            return
-
-        # Read length byte.
-        length_buf = drv.read_rx_fifo(1)
-        if not length_buf:
-            return
-        pkt_len = length_buf[0]
-
-        # Read packet + 2 status bytes (RSSI + LQI/CRC).
-        if pkt_len == 0:
-            return
-        raw_plus_status = drv.read_rx_fifo(pkt_len + 2)
-        raw = raw_plus_status[:pkt_len]
-        rssi_raw = raw_plus_status[pkt_len] if len(raw_plus_status) > pkt_len else 0
-        rssi_dbm = CC1101Driver.rssi_to_dbm(rssi_raw)
-
-        self.process_packet(raw, rssi_dbm)
-
-    def _wait_tx_complete(self, timeout_s: float = 0.1) -> None:
-        """Poll MARCSTATE until the chip leaves TX state or timeout expires."""
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            marcstate = self._driver.get_marcstate()
-            if marcstate not in (MarcState.TX, MarcState.FSTXON):
-                return
-            time.sleep(0.001)
-
-    def _track_devices(self, raw: bytes) -> None:
-        """Extract src/dest addresses from a MAC frame and record them."""
-        try:
-            frame = parse_mac_frame(raw)
-        except (ValueError, Exception):
-            return
-
-        with self.stats._lock:
-            if frame.src_addr is not None:
-                addr = frame.src_addr.hex()
-                self.stats.known_devices.add(addr)
-            if frame.dest_addr is not None:
-                addr = frame.dest_addr.hex()
-                self.stats.known_devices.add(addr)
+    def _log_summary(self) -> None:
+        d = self.stats.to_dict()
+        c = d["counters"]
+        log.info("rx=%d relayed=%d dup=%d invalid=%d recoveries=%d duty=%.2f%% devices=%d",
+                 c["rx_packets"], c["relayed"], c["duplicates"], c["rx_invalid"] + c["rx_fcs_bad"],
+                 c["recoveries"], d["duty"]["pct_last_hour"], len(d["devices"]))

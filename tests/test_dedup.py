@@ -23,7 +23,7 @@ def test_different_packet_is_not_duplicate():
 def test_expired_packet_is_not_duplicate():
     buf = DeduplicationBuffer(ttl_seconds=0.05)
     buf.is_duplicate(b"\x01\x02\x03")
-    time.sleep(0.06)
+    time.sleep(0.2)
     assert buf.is_duplicate(b"\x01\x02\x03") is False
 
 
@@ -31,7 +31,7 @@ def test_cleanup_removes_expired():
     buf = DeduplicationBuffer(ttl_seconds=0.05)
     buf.is_duplicate(b"\x01")
     buf.is_duplicate(b"\x02")
-    time.sleep(0.06)
+    time.sleep(0.2)
     buf.cleanup()
     assert len(buf) == 0
 

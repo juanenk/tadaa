@@ -1,17 +1,36 @@
 [Unit]
 Description=Tadaa 868 MHz Relay Daemon
-After=network.target
+Documentation=https://github.com/juanenk/tadaa
+# Give up only after 10 failed starts in 10 minutes (e.g. CC1101 unplugged).
+StartLimitIntervalSec=600
+StartLimitBurst=10
 
 [Service]
-Type=simple
-User=root
+Type=notify
+User=tadaa
+Group=tadaa
+SupplementaryGroups=spi gpio
 WorkingDirectory=/opt/tadaa
-ExecStart=/opt/tadaa/venv/bin/tadaa-relay -f 868300000 --stats-port 8080
+StateDirectory=tadaa
+ExecStart=/opt/tadaa/venv/bin/tadaa-relay -f 868300000 --stats-host 127.0.0.1 --stats-port 8080 --settings /var/lib/tadaa/settings.json
 Restart=always
 RestartSec=5
-# WatchdogSec requires sd_notify integration — disabled for now
+# The RX loop pings systemd every 10 s; if it hangs for 60 s systemd restarts it.
+WatchdogSec=60
+NotifyAccess=main
+Environment=PYTHONUNBUFFERED=1
 StandardOutput=journal
 StandardError=journal
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/tadaa
+DeviceAllow=/dev/spidev0.0 rw
+DeviceAllow=/dev/spidev0.1 rw
+DevicePolicy=closed
 
 [Install]
 WantedBy=multi-user.target

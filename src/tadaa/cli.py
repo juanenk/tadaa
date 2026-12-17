@@ -229,6 +229,21 @@ def relay(argv: list[str] | None = None) -> None:
         help="TCP port for the HTTP stats server (default: 8080)",
     )
     parser.add_argument(
+        "--stats-host",
+        type=str,
+        default="127.0.0.1",
+        metavar="ADDR",
+        help="Address for the stats server (default: 127.0.0.1; 0.0.0.0 = whole LAN)",
+    )
+    parser.add_argument(
+        "--settings",
+        type=str,
+        default=None,
+        metavar="FILE",
+        help="JSON file where run-time settings are kept (e.g. /var/lib/tadaa/settings.json)",
+    )
+    parser.add_argument("-v", "--verbose", action="store_true", help="Log every packet")
+    parser.add_argument(
         "--spi-bus",
         type=int,
         default=0,
@@ -247,15 +262,18 @@ def relay(argv: list[str] | None = None) -> None:
 
     import asyncio
     import logging
+    import signal
     from tadaa.cc1101.driver import CC1101Driver
     from tadaa.cc1101.config import SCAN_CONFIGS, RadioConfig
     from tadaa.relay.daemon import RelayDaemon
+    from tadaa.relay.settings import RelaySettings
     from tadaa.relay.stats import create_stats_app
     from aiohttp import web
 
+    # journald already timestamps every line.
     logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(levelname)s %(name)s: %(message)s",
     )
 
     radio_cfg: RadioConfig | None = None
@@ -283,17 +301,26 @@ def relay(argv: list[str] | None = None) -> None:
             bandwidth_khz=base.bandwidth_khz,
         )
 
-    with CC1101Driver(bus=args.spi_bus, device=args.spi_cs) as driver:
-        daemon = RelayDaemon(driver=driver, config=radio_cfg)
+    settings = RelaySettings.load(args.settings)
 
-        app = create_stats_app(daemon.stats)
+    with CC1101Driver(bus=args.spi_bus, device=args.spi_cs) as driver:
+        daemon = RelayDaemon(driver=driver, config=radio_cfg, settings=settings)
+
+        def _stop(signum, _frame) -> None:
+            logging.getLogger("tadaa").info("Signal %d received, stopping", signum)
+            daemon.stop()
+
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
+
+        app = create_stats_app(daemon.stats, settings)
 
         def _run_stats_server() -> None:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
-            runner = web.AppRunner(app)
+            runner = web.AppRunner(app, access_log=None)
             loop.run_until_complete(runner.setup())
-            site = web.TCPSite(runner, "0.0.0.0", args.stats_port)
+            site = web.TCPSite(runner, args.stats_host, args.stats_port)
             loop.run_until_complete(site.start())
             loop.run_forever()
 
@@ -306,9 +333,14 @@ def relay(argv: list[str] | None = None) -> None:
 
         print(
             f"Relay daemon starting at {args.frequency / 1e6:.3f} MHz "
-            f"(stats on :{args.stats_port})"
+            f"(stats on {args.stats_host}:{args.stats_port})",
+            flush=True,
         )
-        daemon.run()
+        try:
+            daemon.run()
+        except RuntimeError as exc:
+            print(f"tadaa-relay: {exc}", file=sys.stderr)
+            sys.exit(1)
 
 
 # ---------------------------------------------------------------------------

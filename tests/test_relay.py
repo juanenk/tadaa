@@ -1,51 +1,85 @@
-import time
+import json
+
 import pytest
-from tadaa.relay.daemon import RelayDaemon, RelayStats
-from tadaa.relay.dedup import DeduplicationBuffer
+
 from tadaa.cc1101.driver import CC1101Driver
+from tadaa.packets.fcs import add_fcs
+from tadaa.relay.daemon import RelayDaemon, RelayStats
+from tadaa.relay.metrics import addr_str
+from tadaa.relay.settings import RelaySettings
+
+PACKET = add_fcs(b"\x41\x88\x05\x34\x12\x01\x00\x02\x00\xAA\xBB")
 
 
 def test_relay_stats_initial():
     stats = RelayStats()
-    assert stats.packets_relayed == 0
-    assert stats.packets_dropped == 0
-
-
-def test_relay_stats_to_dict():
-    stats = RelayStats()
-    stats.packets_relayed = 10
-    stats.packets_dropped = 2
-    stats.last_rssi = -65.0
     d = stats.to_dict()
-    assert d["packets_relayed"] == 10
-    assert d["packets_dropped"] == 2
-    assert "uptime" in d
+    assert d["counters"]["relayed"] == 0
+    assert d["packets_relayed"] == 0  # old name still there
 
 
-def test_relay_processes_new_packet(fake_spi):
-    driver = CC1101Driver(spi=fake_spi)
-    daemon = RelayDaemon(driver)
-    packet_data = b"\x41\x88\x05\x34\x12\x01\x00\x02\x00\xAA\xBB"
-    result = daemon.process_packet(packet_data, rssi_dbm=-70.0)
-    assert result is True
-    assert daemon.stats.packets_relayed == 1
+def test_process_new_packet_is_queued(fake_spi):
+    daemon = RelayDaemon(CC1101Driver(spi=fake_spi))
+    assert daemon.process_packet(PACKET, rssi_dbm=-70.0) == "queued"
 
 
-def test_relay_drops_duplicate(fake_spi):
-    driver = CC1101Driver(spi=fake_spi)
-    daemon = RelayDaemon(driver)
-    packet = b"\x41\x88\x05\x34\x12\x01\x00\x02\x00\xAA\xBB"
-    daemon.process_packet(packet, rssi_dbm=-70.0)
-    result = daemon.process_packet(packet, rssi_dbm=-70.0)
-    assert result is False
-    assert daemon.stats.packets_dropped == 1
-    assert daemon.stats.packets_relayed == 1
+def test_process_duplicate(fake_spi):
+    daemon = RelayDaemon(CC1101Driver(spi=fake_spi))
+    daemon.process_packet(PACKET, rssi_dbm=-70.0)
+    assert daemon.process_packet(PACKET, rssi_dbm=-70.0) == "duplicate"
+    assert daemon.stats.counters["duplicates"] == 1
 
 
-def test_relay_tracks_known_devices(fake_spi):
-    driver = CC1101Driver(spi=fake_spi)
-    daemon = RelayDaemon(driver)
-    fc = 0x8841
-    packet = bytes([fc & 0xFF, (fc >> 8) & 0xFF, 0x01, 0x34, 0x12, 0x01, 0x00, 0x02, 0x00, 0xAA])
-    daemon.process_packet(packet, rssi_dbm=-70.0)
-    assert len(daemon.stats.known_devices) > 0
+def test_invalid_frame(fake_spi):
+    daemon = RelayDaemon(CC1101Driver(spi=fake_spi))
+    assert daemon.process_packet(b"\x01", rssi_dbm=-70.0) == "invalid"
+
+
+def test_tracks_devices_with_readable_addresses(fake_spi):
+    daemon = RelayDaemon(CC1101Driver(spi=fake_spi))
+    daemon.process_packet(PACKET, rssi_dbm=-70.0)
+    devs = {d["addr"]: d for d in daemon.stats.to_dict()["devices"]}
+    assert "0002" in devs and devs["0002"]["rx"] == 1
+    assert devs["0002"]["pan"] == "1234"
+    assert devs["0001"]["to_rx"] == 1
+
+
+def test_strong_signal_skip(fake_spi):
+    daemon = RelayDaemon(CC1101Driver(spi=fake_spi), settings=RelaySettings(rssi_skip_dbm=-50))
+    assert daemon.process_packet(PACKET, rssi_dbm=-40.0) == "strong"
+
+
+def test_addr_str_is_big_endian():
+    assert addr_str(b"\x01\x10") == "1001"
+    assert addr_str(None) is None
+
+
+def test_device_table_is_bounded():
+    from tadaa.packets.ieee802154 import parse_mac_frame
+    from tadaa.relay.metrics import MAX_DEVICES
+    stats = RelayStats()
+    for i in range(MAX_DEVICES + 20):
+        body = b"\x41\x88\x05\x34\x12\x01\x00" + i.to_bytes(2, "little") + b"\xAA"
+        stats.track(parse_mac_frame(body), -70, 50, now=float(i))
+    assert len(stats.devices) <= MAX_DEVICES
+
+
+# ------------------------------------------------------------------ settings
+def test_settings_validation():
+    s = RelaySettings()
+    with pytest.raises(ValueError):
+        s.update({"duty_limit_pct": 5})
+    with pytest.raises(ValueError):
+        s.update({"pan_ids": ["zz"]})
+    with pytest.raises(ValueError):
+        s.update({"nope": 1})
+    assert s.update({"pan_ids": ["0x1A2B"], "paused": True})["pan_ids"] == ["1a2b"]
+
+
+def test_settings_persist(tmp_path):
+    p = tmp_path / "s.json"
+    s = RelaySettings.load(p)
+    s.update({"paused": True, "rssi_skip_dbm": -45})
+    assert json.loads(p.read_text())["paused"] is True
+    s2 = RelaySettings.load(p)
+    assert s2.paused is True and s2.rssi_skip_dbm == -45

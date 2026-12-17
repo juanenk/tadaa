@@ -1,0 +1,21 @@
+# Publica web/ en la rama "web", que es la que descarga el hosting (Hostinger → Git).
+# Se ejecuta al subir cambios de web/ a main, o a mano desde la pestaña Actions.
+name: Publicar web
+on:
+  push:
+    branches: [main]
+    paths: ['web/**']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rama web con solo la carpeta web
+        run: |
+          git subtree split --prefix web -b web
+          git push -f origin web

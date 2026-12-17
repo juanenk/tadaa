@@ -23,6 +23,7 @@ from tadaa.cc1101.registers import (
     PKTCTRL0_INFINITE_LENGTH,
 )
 from tadaa.cc1101.config import RadioConfig
+from tadaa.cc1101 import radio
 
 
 # Known sync words used in 6LoWPAN / 802.15.4 / TI designs
@@ -118,33 +119,12 @@ def probe(driver, frequency_hz: int = 868_300_000, duration_per_config_s: float 
                     bandwidth_khz=200.0,
                 )
 
-                # Configure radio
-                driver.set_idle()
-                driver.flush_rx()
-                driver.set_frequency_hz(frequency_hz)
-
-                driver.write_register(ConfigReg.SYNC1, (sync_word >> 8) & 0xFF)
-                driver.write_register(ConfigReg.SYNC0, sync_word & 0xFF)
-
-                drate_m, drate_e = config.calc_data_rate_regs()
-                driver.write_register(ConfigReg.MDMCFG4, drate_e & 0x0F)
-                driver.write_register(ConfigReg.MDMCFG3, drate_m & 0xFF)
-
-                # Sync mode: if sync_word is 0x0000, use carrier sense only (no sync)
+                # Configure radio (full register set, stays in RX between packets)
+                radio.configure(driver, config, reset=False)
                 if sync_word == 0x0000:
-                    driver.write_register(ConfigReg.MDMCFG2, mod | 0x00)  # no sync
-                else:
-                    driver.write_register(ConfigReg.MDMCFG2, mod | 0x02)  # 16/16 sync
-
-                dev_m, dev_e = config.calc_deviation_regs()
-                driver.write_register(ConfigReg.DEVIATN, ((dev_e & 0x07) << 4) | (dev_m & 0x07))
-
-                driver.write_register(ConfigReg.PKTCTRL0, PKTCTRL0_VARIABLE_LENGTH)
-                driver.write_register(ConfigReg.PKTCTRL1, 0x04)  # append status
-                driver.write_register(ConfigReg.PKTLEN, 0xFF)
-                driver.write_register(ConfigReg.IOCFG0, 0x06)
-
-                driver.set_rx_mode()
+                    # Carrier sense only, no sync word
+                    driver.write_register(ConfigReg.MDMCFG2, mod | 0x00)
+                    radio.restart_rx(driver)
 
                 # Capture for duration
                 packets = []
@@ -152,33 +132,16 @@ def probe(driver, frequency_hz: int = 868_300_000, duration_per_config_s: float 
                 deadline = time.monotonic() + duration_per_config_s
 
                 while time.monotonic() < deadline:
-                    rx_bytes = driver.get_rx_bytes()
-                    marcstate = driver.get_marcstate()
-
-                    if marcstate == MarcState.RXFIFO_OVERFLOW:
-                        driver.set_idle()
-                        driver.flush_rx()
-                        driver.set_rx_mode()
+                    try:
+                        pkt = radio.read_packet(driver)
+                    except radio.RxError:
                         continue
-
-                    if rx_bytes == 0:
+                    if pkt is None:
                         time.sleep(0.001)
                         continue
 
-                    length_raw = driver.read_rx_fifo(1)
-                    if not length_raw or length_raw[0] == 0:
-                        continue
-
-                    payload_len = length_raw[0]
-                    total = payload_len + 2
-                    data = driver.read_rx_fifo(total)
-                    if len(data) < total:
-                        continue
-
-                    payload = data[:payload_len]
-                    rssi_raw = data[payload_len]
-                    rssi_dbm = driver.rssi_to_dbm(rssi_raw)
-
+                    payload = pkt.raw
+                    rssi_dbm = pkt.rssi_dbm
                     packets.append(payload)
 
                     # Check if it's valid 802.15.4

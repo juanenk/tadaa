@@ -1,0 +1,20 @@
+[Unit]
+Description=Tadaa agent (reports to the web panel, runs its orders)
+Documentation=https://github.com/juanenk/tadaa
+Wants=network-online.target
+After=network-online.target tadaa-relay.service
+
+[Service]
+Type=simple
+User=tadaa
+Group=tadaa
+# systemd-journal: read the relay log for the "logs" order
+SupplementaryGroups=systemd-journal video
+WorkingDirectory=/opt/tadaa
+ExecStart=/opt/tadaa/venv/bin/tadaa-agent -c /etc/tadaa/agent.json
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

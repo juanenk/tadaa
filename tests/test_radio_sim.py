@@ -1,0 +1,256 @@
+"""Radio-level tests against the time-accurate simulator (tests/sim.py)."""
+
+import pytest
+
+from tadaa.cc1101 import radio
+from tadaa.cc1101.config import SCAN_CONFIGS
+from tadaa.cc1101.driver import CC1101Driver
+from tadaa.cc1101.registers import MarcState
+from tadaa.packets.fcs import add_fcs, fcs_ok, crc16_kermit
+from tadaa.relay import daemon as daemon_mod, dedup as dedup_mod, metrics as metrics_mod, stats as stats_mod
+from tadaa.relay.daemon import RelayDaemon
+from tadaa.relay.settings import RelaySettings
+
+from sim import Clock, SimCC1101
+
+CFG = SCAN_CONFIGS[0]
+
+
+def frame(seq=1, src=0x1001, dst=0x0000, pan=0x1A2B, payload=b"\x41\x60\x00\x00", ftype=1):
+    fc = ftype | 0x40 | 0x0800 | 0x8000  # PAN compression, short dst, short src
+    body = (fc.to_bytes(2, "little") + bytes([seq]) + pan.to_bytes(2, "little")
+            + dst.to_bytes(2, "little") + src.to_bytes(2, "little") + payload)
+    return add_fcs(body)
+
+
+@pytest.fixture
+def env(monkeypatch):
+    clock = Clock()
+    for mod in (radio, daemon_mod, dedup_mod, metrics_mod, stats_mod):
+        monkeypatch.setattr(mod, "time", clock)
+    monkeypatch.setattr(daemon_mod.random, "uniform", lambda a, b: a)
+    sim = SimCC1101(clock=clock)
+    drv = CC1101Driver(spi=sim)
+    return clock, sim, drv
+
+
+def run_until(clock, step, cond, limit_s=1.0):
+    end = clock.t + limit_s
+    while clock.t < end:
+        step()
+        if cond():
+            return True
+        clock.sleep(0.001)
+    return False
+
+
+# ------------------------------------------------------------------ FCS
+def test_fcs_known_vector():
+    # CRC-16/KERMIT check value for "123456789"
+    assert crc16_kermit(b"123456789") == 0x2189
+
+
+def test_fcs_detects_corruption():
+    f = frame()
+    assert fcs_ok(f)
+    bad = bytearray(f)
+    bad[5] ^= 0x01
+    assert not fcs_ok(bytes(bad))
+
+
+# ------------------------------------------------------------------ RX
+def test_configure_leaves_chip_listening_and_staying_in_rx(env):
+    clock, sim, drv = env
+    radio.configure(drv, CFG)
+    assert sim.state == MarcState.RX
+    assert sim.regs[0x17] & 0x0C == 0x0C  # RXOFF_MODE = RX
+    assert sim.regs[0x18] & 0x30 == 0x10  # FS_AUTOCAL on IDLE->RX/TX
+
+
+def test_read_packet_waits_for_the_whole_packet(env):
+    """The original code read the FIFO as soon as one byte arrived."""
+    clock, sim, drv = env
+    radio.configure(drv, CFG)
+    f = frame(payload=bytes(range(30)))
+    sim.send_on_air(f)
+    got = []
+
+    def step():
+        p = radio.read_packet(drv)
+        if p:
+            got.append(p)
+
+    assert run_until(clock, step, lambda: got)
+    assert got[0].raw == f
+    assert sim.state == MarcState.RX  # still listening afterwards
+
+
+def test_read_packet_longer_than_fifo(env):
+    clock, sim, drv = env
+    radio.configure(drv, CFG)
+    f = frame(payload=bytes(range(100)))
+    assert len(f) > 64
+    sim.send_on_air(f)
+    got = []
+    assert run_until(clock, lambda: got.append(radio.read_packet(drv)) if not got or got[-1] is None else None,
+                     lambda: any(got))
+    assert [p for p in got if p][0].raw == f
+
+
+def test_bad_length_flushes_and_restarts(env):
+    clock, sim, drv = env
+    radio.configure(drv, CFG)
+    sim.rx_fifo.extend([0xF0, 1, 2, 3])  # impossible length byte
+    with pytest.raises(radio.RxError) as e:
+        radio.read_packet(drv)
+    assert e.value.kind == "bad_length"
+    assert sim.state == MarcState.RX and not sim.rx_fifo
+
+
+def test_ensure_rx_recovers_from_idle_and_underflow(env):
+    clock, sim, drv = env
+    radio.configure(drv, CFG)
+    sim.state = MarcState.IDLE
+    assert radio.ensure_rx(drv) == "IDLE"
+    assert sim.state == MarcState.RX
+    sim.state = MarcState.TXFIFO_UNDERFLOW
+    assert radio.ensure_rx(drv) == "TXFIFO_UNDERFLOW"
+    assert sim.state == MarcState.RX
+    assert radio.ensure_rx(drv) is None
+
+
+# ------------------------------------------------------------------ TX
+def test_transmit_short_and_back_to_rx(env):
+    clock, sim, drv = env
+    radio.configure(drv, CFG)
+    f = frame()
+    radio.transmit(drv, f, baud=CFG.data_rate_baud)
+    clock.sleep(0.01)
+    drv.get_marcstate()
+    assert sim.sent == [f]
+    assert sim.state == MarcState.RX
+
+
+def test_transmit_streams_frames_longer_than_fifo(env):
+    clock, sim, drv = env
+    radio.configure(drv, CFG)
+    f = frame(payload=bytes(range(110)))
+    radio.transmit(drv, f, baud=CFG.data_rate_baud)
+    assert sim.sent == [f]
+
+
+# ------------------------------------------------------------------ daemon end to end
+def make_daemon(drv, **settings):
+    d = RelayDaemon(drv, CFG, settings=RelaySettings(**settings))
+    d.configure_radio()
+    return d
+
+
+def pump(clock, d, seconds):
+    end = clock.t + seconds
+    while clock.t < end:
+        if not d._tick():
+            clock.sleep(0.001)
+
+
+def test_daemon_keeps_listening_after_a_duplicate(env):
+    """The original relay went deaf after the first duplicate packet."""
+    clock, sim, drv = env
+    d = make_daemon(drv)
+    a, b = frame(seq=1), frame(seq=2)
+    t = clock.t
+    sim.send_on_air(a, at=t + 0.001)
+    sim.send_on_air(a, at=t + 0.050)   # retry with identical bytes
+    sim.send_on_air(b, at=t + 0.100)
+    pump(clock, d, 0.3)
+    assert sim.sent == [a, b]
+    c = d.stats.counters
+    assert c["duplicates"] == 1 and c["relayed"] == 2
+
+
+def test_daemon_does_not_relay_corrupted_frames_once_fcs_is_in_use(env):
+    clock, sim, drv = env
+    d = make_daemon(drv, fcs_mode="on")
+    bad = bytearray(frame(seq=9))
+    bad[-1] ^= 0xFF
+    sim.send_on_air(bytes(bad))
+    pump(clock, d, 0.1)
+    assert sim.sent == []
+    assert d.stats.counters["rx_fcs_bad"] == 1
+
+
+def test_fcs_auto_mode_switches_on_with_fcs_traffic(env):
+    clock, sim, drv = env
+    d = make_daemon(drv)
+    assert not d.fcs_enforced()
+    for i in range(60):
+        d.stats.note_fcs(True)
+    assert d.fcs_enforced()
+
+
+def test_daemon_paused_counts_but_does_not_send(env):
+    clock, sim, drv = env
+    d = make_daemon(drv, paused=True)
+    sim.send_on_air(frame())
+    pump(clock, d, 0.1)
+    assert sim.sent == []
+    assert d.stats.counters["skipped_paused"] == 1
+    assert d.stats.to_dict()["devices"][0]["addr"] == "1001"
+
+
+def test_daemon_pan_filter(env):
+    clock, sim, drv = env
+    d = make_daemon(drv, pan_ids=["1a2b"])
+    sim.send_on_air(frame(seq=1, pan=0x9999))
+    sim.send_on_air(frame(seq=2, pan=0x1A2B), at=clock.t + 0.05)
+    pump(clock, d, 0.2)
+    assert len(sim.sent) == 1
+    assert d.stats.counters["skipped_pan"] == 1
+
+
+def test_daemon_duty_cycle_limit(env):
+    clock, sim, drv = env
+    d = make_daemon(drv, duty_limit_pct=0.05)  # 1.8 s per hour
+    d.stats.add_airtime(1.8)
+    sim.send_on_air(frame())
+    pump(clock, d, 0.1)
+    assert sim.sent == []
+    assert d.stats.counters["skipped_duty"] == 1
+
+
+def test_daemon_recovers_radio_stuck_in_idle(env):
+    clock, sim, drv = env
+    d = make_daemon(drv)
+    sim.state = MarcState.IDLE
+    d._check_state()
+    assert sim.state == MarcState.RX
+    assert d.stats.counters["recoveries"] == 1
+
+
+def test_daemon_reinitialises_after_long_silence(env):
+    clock, sim, drv = env
+    d = make_daemon(drv, no_rx_reinit_s=60)
+    clock.sleep(61)
+    d._check_silence()
+    assert d.stats.counters["reinits"] == 1
+
+
+def test_daemon_refuses_to_start_without_chip(env):
+    clock, sim, drv = env
+    sim.present = False
+    d = RelayDaemon(drv, CFG)
+    with pytest.raises(RuntimeError, match="No CC1101"):
+        d.configure_radio()
+
+
+def test_daemon_waits_for_channel_to_be_free_before_sending(env):
+    clock, sim, drv = env
+    d = make_daemon(drv)
+    a = frame(seq=1)
+    b = frame(seq=2, payload=bytes(40))
+    t = clock.t
+    sim.send_on_air(a, at=t)
+    # b starts right after a, before the 5 ms jitter expires
+    sim.send_on_air(b, at=t + (6 + 1 + len(a)) * 8 / 38400 + 0.0005)
+    pump(clock, d, 0.3)
+    assert a in sim.sent and b in sim.sent

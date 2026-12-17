@@ -7,6 +7,7 @@ from tadaa.cc1101.registers import (
     StatusReg,
     Strobe,
     FIFO_ADDR,
+    PATABLE_ADDR,
     READ_SINGLE,
     READ_BURST,
     WRITE_SINGLE,
@@ -116,6 +117,34 @@ class CC1101Driver:
     def get_rx_bytes(self) -> int:
         """Return number of bytes available in the RX FIFO."""
         return self.read_status_register(StatusReg.RXBYTES) & 0x7F
+
+    def read_status_stable(self, reg: StatusReg) -> int:
+        """Read a status register until two consecutive reads agree.
+
+        CC1101 errata (SWRZ020): RXBYTES/TXBYTES can be read wrong while
+        they are being updated; the fix is to read until two values match.
+        """
+        prev = self.read_status_register(reg)
+        for _ in range(8):
+            cur = self.read_status_register(reg)
+            if cur == prev:
+                return cur
+            prev = cur
+        return prev
+
+    def get_rx_fifo_status(self) -> tuple[int, bool]:
+        """Return (bytes in RX FIFO, overflow flag), read errata-safe."""
+        raw = self.read_status_stable(StatusReg.RXBYTES)
+        return raw & 0x7F, bool(raw & 0x80)
+
+    def get_tx_fifo_status(self) -> tuple[int, bool]:
+        """Return (bytes in TX FIFO, underflow flag), read errata-safe."""
+        raw = self.read_status_stable(StatusReg.TXBYTES)
+        return raw & 0x7F, bool(raw & 0x80)
+
+    def write_patable(self, values: bytes) -> None:
+        """Write the PA power table (address 0x3E, burst)."""
+        self._spi.xfer2([WRITE_BURST | PATABLE_ADDR] + list(values))
 
     # ------------------------------------------------------------------
     # Convenience state transitions
