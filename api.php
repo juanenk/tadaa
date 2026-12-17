@@ -189,14 +189,14 @@ function ingest_devices(array $r, int $started, int $now): void {
                     $dv['lqi_last'] ?? null, $dv['pan'] ?? null, $started, $rx, $rel, $to, $bc]);
             add_event('Nuevo dispositivo detectado: ' . strtoupper($addr), 'info', $now);
         } else {
-            $pdo->prepare('UPDATE devices SET last_seen = max(last_seen, ?), rx_total = rx_total + ?, relayed_total = relayed_total + ?,
+            $pdo->prepare('UPDATE devices SET last_seen = max(last_seen, CAST(? AS INTEGER)), rx_total = rx_total + ?, relayed_total = relayed_total + ?,
                 to_total = to_total + ?, beacons_total = beacons_total + ?, rssi_avg = coalesce(?, rssi_avg), rssi_last = coalesce(?, rssi_last),
                 lqi_last = coalesce(?, lqi_last), pan = coalesce(?, pan), prev_started = ?, prev_rx = ?, prev_relayed = ?, prev_to = ?, prev_beacons = ?
                 WHERE addr = ?')
                 ->execute([$lastSeen, $dRx, $dRel, $dTo, $dBc, $dv['rssi_avg'] ?? null, $dv['rssi_last'] ?? null, $dv['lqi_last'] ?? null,
                     $dv['pan'] ?? null, $started, $rx, $rel, $to, $bc, $addr]);
         }
-        if ($lastTo > 0) $pdo->prepare('UPDATE devices SET last_to = max(last_to, ?) WHERE addr = ?')->execute([$lastTo, $addr]);
+        if ($lastTo > 0) $pdo->prepare('UPDATE devices SET last_to = max(last_to, CAST(? AS INTEGER)) WHERE addr = ?')->execute([$lastTo, $addr]);
         if ($dRx > 0 || $dRel > 0 || $dTo > 0) {
             $rssi = $dRx > 0 ? ($dv['rssi_avg'] ?? null) : null;
             $pdo->prepare('INSERT INTO dev_hour (addr, ts, rx, relayed, called, rssi_sum, rssi_n) VALUES (?,?,?,?,?,?,?)
