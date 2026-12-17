@@ -107,7 +107,7 @@ page_head('Panel', csrf_token()); ?>
   <div class="card mapcard">
     <div class="maptools">
       <div class="legend">
-        <span style="--c:var(--acc)">contesta / activo</span><span style="--c:var(--warn)">hace rato</span><span style="--c:var(--bad)">no contesta / perdido</span><span style="--c:var(--mut)">no se le oye</span>
+        <span style="--c:var(--acc)">contesta / activo</span><span style="--c:var(--warn)">hace rato</span><span style="--c:var(--bad)">no contesta / perdido</span><span style="--c:var(--mut)">lejos del relay / no se le oye</span>
         <span class="mut">· grosor = paquetes reenviados (24 h)</span>
       </div>
       <div class="mapbtns">
