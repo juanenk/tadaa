@@ -290,7 +290,19 @@ def build_report(cfg: dict, acks: list[dict]) -> dict:
         "service": service_info(cfg["service"]),
         "system": system_info(cfg),
         "acks": acks,
+        "escucha": _escucha_result(),
     }
+
+
+ESCUCHA_FILE = Path("/var/lib/tadaa/escucha.json")
+
+
+def _escucha_result() -> dict | None:
+    """Result of the last tadaa-escucha run (radio energy listener), if any."""
+    try:
+        return json.loads(ESCUCHA_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def send(cfg: dict, report: dict) -> dict:

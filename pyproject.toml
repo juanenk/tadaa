@@ -26,6 +26,7 @@ tadaa-sniff = "tadaa.cli:sniff"
 tadaa-relay = "tadaa.cli:relay"
 tadaa-probe = "tadaa.cli:probe"
 tadaa-agent = "tadaa.agent:main"
+tadaa-escucha = "tadaa.cli:escucha"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

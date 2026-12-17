@@ -1,0 +1,104 @@
+"""Listen for radio energy, independent of sync word or data rate.
+
+Two measurements, both only with the RSSI register:
+
+* hold:  sweeps a band over and over for some minutes and keeps, per
+  frequency, the strongest level seen and how often it rose well above the
+  noise ("max hold"). Shows WHERE something transmits.
+* watch: stays on one frequency and logs every burst above the noise with its
+  duration and peak. Shows WHETHER and HOW OFTEN something transmits there,
+  and the burst length hints at the data rate.
+"""
+
+from __future__ import annotations
+
+import statistics
+import time
+
+from tadaa.cc1101 import radio
+from tadaa.cc1101.config import RadioConfig
+from tadaa.cc1101.registers import ConfigReg, MOD_GFSK
+
+# A sync word that noise will rarely match, 30/32 bits, so the chip stays in RX
+# measuring RSSI instead of filling its FIFO with false packets.
+_QUIET_SYNC = 0x0000
+
+
+def _setup(driver, freq_hz: int) -> None:
+    cfg = RadioConfig(name="escucha", frequency_hz=freq_hz, data_rate_baud=38_400,
+                      modulation=MOD_GFSK, deviation_hz=20_000, sync_word=_QUIET_SYNC,
+                      bandwidth_khz=100.0)
+    radio.configure(driver, cfg)
+    driver.write_register(ConfigReg.MDMCFG2, MOD_GFSK | 0x03)  # 30/32 sync bits
+    radio.restart_rx(driver)
+
+
+def _tune(driver, freq_hz: int) -> None:
+    driver.set_idle()
+    driver.set_frequency_hz(freq_hz)
+    radio.restart_rx(driver)  # SIDLE->SRX recalibrates (FS_AUTOCAL)
+
+
+def hold(driver, start_hz: int, end_hz: int, step_hz: int, seconds: float, margin_db: float = 12.0):
+    freqs = list(range(start_hz, end_hz + 1, step_hz))
+    _setup(driver, freqs[0])
+    peak = {f: -200.0 for f in freqs}
+    hits = {f: 0 for f in freqs}
+    levels = {f: [] for f in freqs}
+    sweeps = 0
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        for f in freqs:
+            _tune(driver, f)
+            time.sleep(0.0012)
+            for _ in range(4):
+                v = driver.get_rssi()
+                levels[f].append(v)
+                peak[f] = max(peak[f], v)
+        sweeps += 1
+    out = []
+    for f in freqs:
+        floor = statistics.median(levels[f])
+        n = sum(1 for v in levels[f] if v > floor + margin_db)
+        out.append({"mhz": round(f / 1e6, 3), "floor": round(floor, 1), "peak": round(peak[f], 1),
+                    "hits": n})
+    return sweeps, out
+
+
+def watch(driver, freq_hz: int, seconds: float, margin_db: float = 12.0):
+    _setup(driver, freq_hz)
+    # Noise floor from the first second.
+    sample = []
+    t_end = time.monotonic() + 1.0
+    while time.monotonic() < t_end:
+        sample.append(driver.get_rssi())
+    floor = statistics.median(sample)
+    thr = floor + margin_db
+    bursts = []
+    cur = None
+    reads = 0
+    t0 = time.monotonic()
+    last_check = t0
+    deadline = t0 + seconds
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        v = driver.get_rssi()
+        reads += 1
+        if v > thr:
+            if cur is None:
+                cur = {"t": round(now - t0, 3), "start": now, "peak": v}
+            cur["peak"] = max(cur["peak"], v)
+            cur["end"] = now
+        elif cur is not None and now - cur["end"] > 0.002:
+            cur["ms"] = round((cur["end"] - cur["start"]) * 1000, 1)
+            cur["peak"] = round(cur["peak"], 1)
+            del cur["start"], cur["end"]
+            bursts.append(cur)
+            cur = None
+        if now - last_check > 0.2:
+            radio.ensure_rx(driver)
+            last_check = now
+    return {"mhz": round(freq_hz / 1e6, 3), "floor": round(floor, 1), "threshold": round(thr, 1),
+            "reads_per_s": round(reads / seconds), "bursts": bursts}

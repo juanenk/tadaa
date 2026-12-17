@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 import threading
+import time
 
 
 # ---------------------------------------------------------------------------
@@ -431,3 +432,41 @@ def probe(argv: list[str] | None = None) -> None:
         with open(args.output, "w") as fh:
             json.dump(results, fh, indent=2)
         print(f"\nFull results written to {args.output}")
+
+
+# ---------------------------------------------------------------------------
+# escucha
+# ---------------------------------------------------------------------------
+
+def escucha(argv: list[str] | None = None) -> None:
+    """Radio energy listener (tadaa-escucha). The relay must be stopped."""
+    parser = argparse.ArgumentParser(
+        prog="tadaa-escucha",
+        description="Listen for radio bursts on 868.3 MHz and sweep 863-870 MHz (max hold), "
+                    "independent of sync word and data rate.",
+    )
+    parser.add_argument("--minutos", type=float, default=10.0, help="Total time (default 10): half watching, half sweeping")
+    parser.add_argument("-f", "--frequency", type=int, default=868_300_000, metavar="HZ")
+    parser.add_argument("-o", "--output", default="/var/lib/tadaa/escucha.json", metavar="FILE")
+    args = parser.parse_args(argv)
+
+    import json
+    from pathlib import Path
+    from tadaa.cc1101.driver import CC1101Driver
+    from tadaa.sniffer import escucha as esc
+
+    half = args.minutos * 60 / 2
+    started = time.time()
+    with CC1101Driver() as driver:
+        print(f"Escuchando {args.frequency / 1e6:.3f} MHz durante {half / 60:.1f} min...", flush=True)
+        w = esc.watch(driver, args.frequency, half)
+        print(f"  ruido {w['floor']} dBm, {len(w['bursts'])} rafagas por encima de {w['threshold']} dBm", flush=True)
+        print(f"Barriendo 863-870 MHz durante {half / 60:.1f} min...", flush=True)
+        sweeps, h = esc.hold(driver, 863_000_000, 870_000_000, 100_000, half)
+    top = sorted(h, key=lambda r: r["peak"], reverse=True)[:8]
+    for r in top:
+        print(f"  {r['mhz']:.3f} MHz  pico {r['peak']} dBm  ruido {r['floor']} dBm  veces {r['hits']}")
+    result = {"time": int(started), "minutes": args.minutos, "watch": dict(w, bursts=w["bursts"][:300]),
+              "bursts_total": len(w["bursts"]), "sweeps": sweeps, "hold": h}
+    Path(args.output).write_text(json.dumps(result), encoding="utf-8")
+    print(f"Resultado guardado en {args.output}")
