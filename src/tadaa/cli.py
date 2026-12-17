@@ -166,14 +166,9 @@ def sniff(argv: list[str] | None = None) -> None:
             sys.exit(1)
     else:
         base = SCAN_CONFIGS[0]
-        freq = args.frequency
-        if freq == 868_300_000:
-            # Old service files pass the upstream value, which hears no Tado traffic.
-            logging.getLogger("tadaa").warning("Ignoring -f 868300000 (old default); using %d Hz", base.frequency_hz)
-            freq = None
         radio_cfg = RadioConfig(
             name=base.name,
-            frequency_hz=freq or base.frequency_hz,
+            frequency_hz=args.frequency,
             data_rate_baud=base.data_rate_baud,
             modulation=base.modulation,
             deviation_hz=base.deviation_hz,
@@ -297,9 +292,14 @@ def relay(argv: list[str] | None = None) -> None:
             sys.exit(1)
     else:
         base = SCAN_CONFIGS[0]
+        freq = args.frequency
+        if freq == 868_300_000:
+            # Old service files pass the upstream value, which hears no Tado traffic.
+            logging.getLogger("tadaa").warning("Ignoring -f 868300000 (old default); using %d Hz", base.frequency_hz)
+            freq = None
         radio_cfg = RadioConfig(
             name=base.name,
-            frequency_hz=args.frequency,
+            frequency_hz=freq or base.frequency_hz,
             data_rate_baud=base.data_rate_baud,
             modulation=base.modulation,
             deviation_hz=base.deviation_hz,
