@@ -183,7 +183,7 @@ def test_daemon_accepts_frames_with_chip_crc(env):
     """Tado's CC110L appends the chip CRC instead of an 802.15.4 FCS: CRC_OK counts as valid."""
     clock, sim, drv = env
     d = make_daemon(drv, fcs_mode="on")
-    body = bytes(frame(seq=9))[:-2]  # no 802.15.4 FCS
+    body = bytes.fromhex("25e5cdab3930820ef800803f")  # real Tado frame (chip CRC, no FCS)
     sim.send_on_air(body, crc_ok=True)
     pump(clock, d, 0.1)
     assert d.stats.counters["rx_fcs_bad"] == 0
@@ -270,10 +270,19 @@ def test_daemon_waits_for_channel_to_be_free_before_sending(env):
 
 def test_parse_tado_real_frame():
     from tadaa.packets.tado import parse_tado
-    f = parse_tado(bytes.fromhex("255ccdab399b820e7c00803f"))
-    assert f.sequence_number == 0x5C
-    assert f.dest_pan_id == 0xABCD
-    assert f.dest_addr == bytes.fromhex("399b") and f.src_addr == bytes.fromhex("820e")
+    from tadaa.relay.metrics import addr_str
+    f = parse_tado(bytes.fromhex("25e5cdab3930820ef800803f"))
+    assert f.sequence_number == 0xE5 and f.dest_pan_id == 0xABCD
+    assert addr_str(f.dest_addr) == "3930" and addr_str(f.src_addr) == "820e"
+
+
+def test_parse_tado_long_frame_uses_the_same_short_address():
+    from tadaa.packets.tado import parse_tado, long_address
+    from tadaa.relay.metrics import addr_str
+    raw = bytes.fromhex("42eeaf3039853107c51b00eba9713107c51b00040daca2350c803f68f0")
+    f = parse_tado(raw)
+    assert addr_str(f.dest_addr) == "3930" and addr_str(f.src_addr) == "a9eb"
+    assert long_address(raw, "dst") == "00:1b:c5:07:31:85:39:30"
 
 
 def test_noise_creates_no_devices(env):
