@@ -29,6 +29,7 @@ from tadaa.packets.ieee802154 import FrameType, MACFrame
 MIN_LEN = 8
 LONG_FLAG = 0x40
 LONG_HDR = 19  # control + seq + 1 + 8 + 8
+TADO_OUI_LE = bytes.fromhex("c51b00")  # 00:1B:C5, last 3 bytes of a little-endian address
 
 
 def _short(b: bytes) -> bytes:
@@ -44,12 +45,14 @@ def parse_tado(raw: bytes) -> MACFrame:
         if len(raw) < LONG_HDR:
             raise ValueError(f"tado long frame too short ({len(raw)} bytes)")
         dst, src, pan, payload = raw[3:5], raw[11:13], None, raw[LONG_HDR:]
-        long_addrs = (bytes(raw[3:11]), bytes(raw[11:19]))
+        # Only trust the addresses if both carry Tado's IEEE block; a layout we
+        # do not know yet is still relayed, but creates no devices.
+        if raw[8:11] != TADO_OUI_LE or raw[16:19] != TADO_OUI_LE:
+            dst = src = None
     else:
         # big-endian on air -> reverse into the little-endian form
         dst, src = raw[4:6][::-1], raw[6:8][::-1]
         pan, payload = int.from_bytes(raw[2:4], "little"), raw[8:]
-        long_addrs = None
     frame = MACFrame(
         frame_type=FrameType.DATA,
         security_enabled=True,
@@ -58,9 +61,9 @@ def parse_tado(raw: bytes) -> MACFrame:
         pan_id_compression=True,
         sequence_number=raw[1],
         dest_pan_id=pan,
-        dest_addr=bytes(dst),
+        dest_addr=None if dst is None else bytes(dst),
         src_pan_id=None,
-        src_addr=bytes(src),
+        src_addr=None if src is None else bytes(src),
         payload=bytes(payload),
         raw=bytes(raw),
     )

@@ -303,3 +303,9 @@ def test_tado_config_ignores_lucky_802154_fcs(env):
     sim.send_on_air(bytes(frame(seq=3)))  # valid 802.15.4 FCS, no chip CRC
     pump(clock, d, 0.1)
     assert d.stats.crc_kinds["802154"] == 0 and sim.sent == [] and d.stats.devices == {}
+
+
+def test_parse_tado_unknown_long_layout_has_no_addresses():
+    from tadaa.packets.tado import parse_tado
+    f = parse_tado(bytes.fromhex("69ec0d04001bc5073171aabbccddeeff00112233445566"))
+    assert f.src_addr is None and f.dest_addr is None
