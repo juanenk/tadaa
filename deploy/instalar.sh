@@ -19,9 +19,23 @@ DEST=/opt/tadaa
 
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo." >&2; exit 1; }
 
+echo "== Clock"
+# The Pi has no RTC: until NTP syncs the clock can be behind, and apt then
+# rejects the repository signatures as "not live yet".
+timedatectl set-ntp true 2>/dev/null || true
+for i in $(seq 1 60); do
+  [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] && break
+  [ "$i" = 1 ] && echo "   waiting for the clock to sync…"
+  sleep 5
+done
+echo "   $(date)"
+
 echo "== Packages"
-apt-get update -qq
-apt-get install -y -qq git python3-venv python3-dev gcc >/dev/null
+APT="-o DPkg::Lock::Timeout=900"
+# Finish any package installation that was interrupted (power cut, earlier run…).
+dpkg --configure -a || true
+apt-get $APT update -qq || apt-get $APT update -qq
+apt-get $APT install -y -qq git python3-venv python3-dev gcc iw >/dev/null
 
 echo "== SPI"
 REBOOT_NEEDED=0
