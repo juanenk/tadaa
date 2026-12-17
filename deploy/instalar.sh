@@ -7,7 +7,8 @@
 #   moved aside to /opt/tadaa.anterior-DATE).
 # - Creates the system user "tadaa" (groups spi, gpio, systemd-journal, video).
 # - Installs tadaa-relay.service and tadaa-agent.service, the sudoers rule
-#   that lets the agent restart the relay or reboot, and a 50 MB journal cap.
+#   that lets the agent restart the relay or reboot, and runs sistema.sh
+#   (WiFi power save off, network and hardware watchdogs, no desktop, journal).
 # - Writes /etc/tadaa/agent.json if TOKEN is given.
 set -euo pipefail
 
@@ -82,9 +83,8 @@ EOF
 chmod 440 /etc/sudoers.d/tadaa
 visudo -cf /etc/sudoers.d/tadaa >/dev/null
 
-install -d /etc/systemd/journald.conf.d
-printf '[Journal]\nSystemMaxUse=50M\n' > /etc/systemd/journald.conf.d/tadaa.conf
-systemctl restart systemd-journald
+echo "== System (WiFi, watchdogs, no desktop, persistent journal)"
+bash "$DEST/deploy/sistema.sh"
 
 echo "== Services"
 install -m 644 "$DEST/deploy/tadaa-relay.service" /etc/systemd/system/

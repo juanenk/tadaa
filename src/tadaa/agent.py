@@ -248,9 +248,16 @@ def execute(cmd: dict, cfg: dict) -> tuple[dict, str | None]:
                 ok, msg = False, f"relay not reachable: {exc}"
     elif kind == "logs":
         n = max(10, min(int(args.get("lines", 100)), 500))
-        unit = cfg["service"] if args.get("unit") != "agent" else "tadaa-agent"
-        rc, output = _run(["journalctl", "-u", unit, "-n", str(n), "--no-pager", "-o", "short-iso"], timeout=20)
-        ok, msg = rc == 0, f"last {n} log lines of {unit}"
+        if args.get("unit") == "previous":
+            # Whole system, end of the previous boot: what happened before a hang or reboot.
+            rc, output = _run(["journalctl", "-b", "-1", "-n", str(n), "--no-pager", "-o", "short-iso"], timeout=30)
+            if rc != 0 and not output.strip():
+                output = "No previous boot in the journal (it is kept only once the journal is persistent)."
+            ok, msg = rc == 0, f"last {n} lines of the previous boot"
+        else:
+            unit = cfg["service"] if args.get("unit") != "agent" else "tadaa-agent"
+            rc, output = _run(["journalctl", "-u", unit, "-n", str(n), "--no-pager", "-o", "short-iso"], timeout=20)
+            ok, msg = rc == 0, f"last {n} log lines of {unit}"
     elif kind == "update":
         rc, output = _run([cfg["update_script"]], timeout=600)
         ok = rc == 0

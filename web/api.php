@@ -64,8 +64,17 @@ function ingest(array $s): never {
     $pdo->beginTransaction();
     $prev = latest();
     $gap = $prev ? $now - $prev['ts'] : null;
+    // ¿Ha arrancado de nuevo? Comparando la hora de arranque de este envío y del anterior.
+    $up = (int)($d['system']['uptime_s'] ?? 0);
+    $pup = (int)($prev['d']['system']['uptime_s'] ?? 0);
+    $rebooted = $prev && $up > 0 && $pup > 0 && abs(($now - $up) - ($prev['ts'] - $pup)) > 120;
     if ($prev === null) add_event('Primera conexión de la Raspberry', 'ok', $now);
-    elseif ($gap > alert_cfg()['offline_min'] * 60) add_event('La Raspberry vuelve a conectar tras ' . human_secs($gap) . ' sin datos', 'ok', $now);
+    elseif ($gap > alert_cfg()['offline_min'] * 60) {
+        add_event('La Raspberry vuelve a conectar tras ' . human_secs($gap) . ' sin datos'
+            . ($rebooted ? ': se ha reiniciado (arrancó hace ' . human_secs($up) . '), así que se colgó, se cortó la luz o la reinició el vigilante. «Registro anterior» muestra qué pasó antes.'
+                         : ': no se ha reiniciado, así que fue la conexión (WiFi o internet), no la Raspberry.'),
+            $rebooted ? 'warn' : 'info', $now);
+    } elseif ($rebooted) add_event('La Raspberry se ha reiniciado (arrancó hace ' . human_secs($up) . ')', 'info', $now);
 
     $r = is_array($d['relay'] ?? null) ? $d['relay'] : null;
     $bucket = $now - $now % BUCKET_S;
