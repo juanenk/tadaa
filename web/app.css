@@ -1,25 +1,27 @@
-/* Relay Tado · mismo diseño «Noche y oro» que KoerSolar remoto */
-:root{color-scheme:dark;
-  --bg:#0d110f;--card:#151b17;--card2:#1b231e;--ink:#eef1ec;--mut:#8d978f;--line:#26302a;--line2:#1f2722;
-  --gold:#e8b84a;--gold-ink:#1a1405;--acc:#5fae7c;--acc-bg:#1c2b21;--bad:#e5786d;--bad-bg:#33201e;--warn:#e3a95a;--warn-bg:#30261a;
-  --c-rx:#6f9fd1;--c-rel:#e8b84a;--c-dup:#7d8780;--c-bad:#e5786d;--c-on:#5fae7c;--c-temp:#c08bbd}
+/* Relay Tado · claro, con amarillo y naranja */
+:root{color-scheme:light;
+  --bg:#fff8ee;--card:#ffffff;--card2:#fff3df;--ink:#2e2a25;--mut:#857a6e;--line:#f1dfc0;--line2:#f6ead6;
+  --gold:#ff8a00;--gold-ink:#ffffff;--yellow:#ffc21a;--orange:#ff8a00;
+  --acc:#2f9a5c;--acc-bg:#e4f5ea;--bad:#d9473f;--bad-bg:#fde7e5;--warn:#e69500;--warn-bg:#fff1d2;
+  --c-rx:#ffc21a;--c-rel:#ff8a00;--c-dup:#c9bfb3;--c-bad:#d9473f;--c-on:#2f9a5c;--c-temp:#9c6ade;
+  --map-bg:#fffdf8;--map-edge:#fff1db;--halo-ink:#ffffff}
 *{box-sizing:border-box}
 body{margin:0;font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
 a{color:var(--gold)}
-header{padding:14px 18px;border-bottom:1px solid var(--line2)}
+header{padding:14px 18px;background:linear-gradient(100deg,var(--yellow),var(--orange));color:#fff;box-shadow:0 2px 10px rgba(255,138,0,.25)}
 header h1{margin:0 auto;max-width:1100px;font-size:18px;font-weight:600;display:flex;align-items:center;gap:10px;letter-spacing:.2px}
-header img{width:30px;height:30px}header b{color:var(--gold);font-weight:600}header small{color:var(--mut);font-weight:400;font-size:12px;margin-left:4px}
+header img{width:30px;height:30px}header b{color:#fff;font-weight:700}header small{color:rgba(255,255,255,.85);font-weight:400;font-size:12px;margin-left:4px}
 main{max-width:1100px;margin:0 auto;padding:16px}
 h2{font-weight:600;font-size:20px;margin:0 0 10px}
 
 .tabs{display:flex;gap:4px;margin-bottom:14px;background:var(--card);border:1px solid var(--line2);border-radius:12px;padding:4px;width:max-content;max-width:100%}
 .tabs button{background:none;border:0;border-radius:9px;padding:8px 16px;font:inherit;color:var(--mut);cursor:pointer}
 .tabs button:hover{color:var(--ink)}
-.tabs button.on{background:var(--card2);color:var(--gold)}
+.tabs button.on{background:var(--gold);color:#fff}
 .tabs svg{display:none}
 
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:12px}
-.card,.box{background:var(--card);border:1px solid var(--line2);border-radius:16px;padding:16px;margin-bottom:12px}
+.card,.box{background:var(--card);border:1px solid var(--line2);border-radius:16px;padding:16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(120,80,20,.06)}
 .box{max-width:460px;margin:40px auto}
 .k{color:var(--mut);font-size:12px;letter-spacing:.02em;margin-bottom:6px}
 .v{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
@@ -38,13 +40,13 @@ h2{font-weight:600;font-size:20px;margin:0 0 10px}
 .btn:hover{filter:brightness(1.08)}
 .btn.sec{background:var(--card2);color:var(--ink);border:1px solid var(--line);font-weight:500}
 .btn.sec.on{border-color:var(--gold);color:var(--gold)}
-.btn.bad{background:var(--bad);color:#200c0a}.btn[disabled]{opacity:.45;cursor:default;filter:none}
+.btn.bad{background:var(--bad);color:#fff}.btn[disabled]{opacity:.45;cursor:default;filter:none}
 .btn.small{padding:5px 11px;font-size:13.5px}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
 label{display:block;margin:10px 0;color:var(--mut);font-size:13px}label input:not([type=checkbox]):not([type=range]),label select{display:block;width:100%;margin-top:4px}
 label.inline{display:flex;gap:8px;align-items:center}
 label input[type=range]{display:block;width:100%;max-width:300px;margin-top:6px;accent-color:var(--gold)}
-input,select{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--card2);color:var(--ink)}
+input,select{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--ink)}
 input:focus,select:focus{outline:2px solid var(--gold);outline-offset:-1px}
 input[type=checkbox]{accent-color:var(--gold);width:16px;height:16px}
 .form2{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 16px}
@@ -63,27 +65,27 @@ table.list td.n{text-align:right}
 .err{color:var(--bad)}.warn{color:var(--warn)}.hide{display:none!important}
 code{background:var(--card2);padding:2px 6px;border-radius:5px;word-break:break-all;color:var(--gold)}
 code.tok{font-size:15px}
-pre.out{background:#070908;border:1px solid var(--line2);border-radius:10px;padding:10px;max-height:420px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-all;color:#cfd6cf}
+pre.out{background:#fffaf1;border:1px solid var(--line);border-radius:10px;padding:10px;max-height:420px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-all;color:#3d3730}
 
 /* Mapa */
 .mapcard{padding:12px}
 .maptools{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .mapbtns{display:flex;gap:6px}
-.mapwrap{position:relative;border-radius:12px;overflow:hidden;background:radial-gradient(circle at 50% 50%,#141b16 0,#0b0f0c 75%);border:1px solid var(--line2)}
+.mapwrap{position:relative;border-radius:12px;overflow:hidden;background:radial-gradient(circle at 45% 50%,var(--map-bg) 0,var(--map-edge) 80%);border:1px solid var(--line)}
 #mapsvg{display:block;width:100%;height:auto;touch-action:manipulation;user-select:none;-webkit-user-select:none}
 #mapsvg.editing{touch-action:none;cursor:grab}
-#mapsvg .grid line{stroke:#18201b;stroke-width:1}
+#mapsvg .grid line{stroke:#f6e7cc;stroke-width:1}
 #mapsvg .link{fill:none;stroke-linecap:round;transition:stroke-width .4s}
 #mapsvg .link.stale{stroke-dasharray:4 10}
 #mapsvg .flow{fill:var(--gold)}
 #mapsvg .node{cursor:pointer}
 #mapsvg .node .halo{fill:none;stroke-width:2;opacity:.35}
-#mapsvg .node .body{stroke-width:2.5}
+#mapsvg .node .body{stroke-width:3;fill:var(--card)}
 #mapsvg .node.sel .halo{opacity:1;stroke:var(--gold)!important}
-#mapsvg .node text{fill:var(--ink);font-size:15px;text-anchor:middle;paint-order:stroke;stroke:#0b0f0c;stroke-width:4px;stroke-linejoin:round}
-#mapsvg .node text.sub{fill:var(--mut);font-size:12px}
+#mapsvg .node text{fill:var(--ink);font-size:15px;font-weight:600;text-anchor:middle;paint-order:stroke;stroke:var(--halo-ink);stroke-width:5px;stroke-linejoin:round}
+#mapsvg .node text.sub{fill:var(--mut);font-size:12px;font-weight:400}
 #mapsvg .node .ic{fill:none;stroke:var(--ink);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
-#mapsvg .badge{font-size:12px;fill:var(--gold);text-anchor:middle;paint-order:stroke;stroke:#0b0f0c;stroke-width:4px}
+#mapsvg .badge{font-size:12px;font-weight:600;fill:var(--gold);text-anchor:middle;paint-order:stroke;stroke:var(--halo-ink);stroke-width:4px}
 #mapsvg.editing .node{cursor:move}
 #mapsvg .empty{fill:var(--mut);font-size:16px;text-anchor:middle}
 .devhead{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap}
@@ -99,7 +101,7 @@ pre.out{background:#070908;border:1px solid var(--line2);border-radius:10px;padd
 .legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:0;background:var(--c)}
 .legend span.mut::before{display:none}
 .chartwrap{position:relative}
-.tip{position:absolute;top:6px;background:#050706;border:1px solid var(--line);color:var(--ink);font-size:12px;line-height:1.55;padding:7px 10px;border-radius:9px;pointer-events:none;white-space:nowrap}
+.tip{position:absolute;top:6px;background:#fff;box-shadow:0 2px 10px rgba(120,80,20,.15);border:1px solid var(--line);color:var(--ink);font-size:12px;line-height:1.55;padding:7px 10px;border-radius:9px;pointer-events:none;white-space:nowrap}
 .tip i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:var(--c)}
 .tgsteps{margin:6px 0 12px 18px;padding:0}.tgsteps li{margin:6px 0}
 
@@ -108,10 +110,10 @@ pre.out{background:#070908;border:1px solid var(--line2);border-radius:10px;padd
   .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
   .v{font-size:20px}
   .tabs{position:fixed;left:0;right:0;bottom:0;z-index:20;width:auto;margin:0;border-radius:0;border-width:1px 0 0;
-    padding:6px 6px calc(6px + env(safe-area-inset-bottom));justify-content:space-around;background:rgba(21,27,23,.96);backdrop-filter:blur(8px)}
+    padding:6px 6px calc(6px + env(safe-area-inset-bottom));justify-content:space-around;background:rgba(255,255,255,.97);backdrop-filter:blur(8px);box-shadow:0 -2px 10px rgba(120,80,20,.08)}
   .tabs button{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;padding:6px 10px;flex:1}
   .tabs svg{display:block;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-  .tabs button.on{background:none}
+  .tabs button.on{background:none;color:var(--gold)}
   .devform{grid-template-columns:1fr 1fr}
   .devform .btn{grid-column:span 2}
   #mapsvg .node text{font-size:20px}
