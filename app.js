@@ -91,13 +91,96 @@ function renderTop() {
 }
 
 // ------------------------------------------------------------------ pestañas
-let tab = 'map';
-document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-  document.querySelectorAll('main > section').forEach(s => s.classList.toggle('hide', s.id !== b.dataset.t));
-  tab = b.dataset.t;
+// Cambio de pestaña animado: una «píldora» degradada se desliza hasta la pestaña elegida
+// (con un pequeño rebote), la sección actual sale hacia un lado desenfocándose y la nueva
+// entra desde el otro, con sus tarjetas apareciendo una tras otra. Respeta «reducir movimiento».
+let tab = 'map', tabSeq = 0;
+const tabNav = document.querySelector('.tabs');
+const tabBtns = [...tabNav.querySelectorAll('button')];
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const ink = document.createElement('span');
+ink.className = 'ink';
+tabNav.prepend(ink);
+
+function moveInk(b, instant) {
+  if (!b) return;
+  const nb = tabNav.getBoundingClientRect(), bb = b.getBoundingClientRect();
+  if (instant) ink.style.transition = 'none';
+  ink.style.width = bb.width + 'px';
+  ink.style.transform = `translateX(${bb.left - nb.left - tabNav.clientLeft}px)`;
+  if (instant) { void ink.offsetWidth; ink.style.transition = ''; }
+}
+
+function staggerIn(section) {
+  const items = [];
+  [...section.children].forEach(c => {
+    if (c.classList.contains('hide')) return;
+    if (c.classList.contains('grid') || c.classList.contains('metrics')) items.push(...c.children); else items.push(c);
+  });
+  items.slice(0, 10).forEach((el, i) => el.animate(
+    [{opacity: 0, transform: 'translateY(18px) scale(.985)'}, {opacity: 1, transform: 'none'}],
+    {duration: 560, delay: 90 + i * 55, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards'}));
+}
+
+function afterShow() {
   if (tab === 'hist') { loadHist(); renderEvents(); }
-});
+}
+
+function showTab(t) {
+  const to = $(t), from = document.querySelector('main > section:not(.hide)');
+  const b = tabBtns.find(x => x.dataset.t === t);
+  if (!to || from === to) return;
+  const dir = tabBtns.indexOf(b) > tabBtns.findIndex(x => x.dataset.t === tab) ? 1 : -1;
+  tabBtns.forEach(x => x.classList.toggle('on', x === b));
+  moveInk(b);
+  tab = t;
+  const id = ++tabSeq;
+  const swap = () => {
+    document.querySelectorAll('main > section').forEach(s => s.classList.toggle('hide', s !== to));
+    afterShow();
+  };
+  if (reduceMotion.matches || !to.animate || !from) { swap(); return; }
+  b.querySelector('svg')?.animate([{transform: 'scale(.7)'}, {transform: 'scale(1.18)'}, {transform: 'scale(1)'}],
+    {duration: 520, easing: 'cubic-bezier(.34,1.56,.64,1)'});
+  from.getAnimations().forEach(a => a.cancel());
+  const out = from.animate(
+    [{opacity: 1, transform: 'none', filter: 'blur(0)'},
+     {opacity: 0, transform: `translateX(${-dir * 32}px) scale(.985)`, filter: 'blur(6px)'}],
+    {duration: 170, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards'});
+  out.onfinish = () => {
+    out.cancel();
+    if (id !== tabSeq) return;          // ya se pidió otra pestaña
+    swap();
+    if (window.scrollY > 120) window.scrollTo({top: 0, behavior: 'smooth'});
+    to.animate(
+      [{opacity: 0, transform: `translateX(${dir * 48}px) scale(.98)`, filter: 'blur(10px)'},
+       {opacity: 1, transform: 'none', filter: 'blur(0)'}],
+      {duration: 520, easing: 'cubic-bezier(.22,1,.36,1)'});
+    staggerIn(to);
+  };
+}
+
+tabBtns.forEach(b => b.onclick = () => showTab(b.dataset.t));
+addEventListener('resize', () => moveInk(tabBtns.find(x => x.dataset.t === tab), true));
+requestAnimationFrame(() => moveInk(tabBtns.find(x => x.dataset.t === tab), true));
+document.fonts?.ready.then(() => moveInk(tabBtns.find(x => x.dataset.t === tab), true));
+
+// En el móvil, deslizar el dedo a los lados cambia de pestaña (menos sobre el mapa o tablas)
+let swipe = null;
+document.querySelector('main').addEventListener('touchstart', e => {
+  const t = e.touches[0];
+  swipe = e.touches.length === 1 && !e.target.closest('.mapwrap, .tablewrap, .chart, .spark, input, select, textarea, .tabs')
+    ? {x: t.clientX, y: t.clientY, at: Date.now()} : null;
+}, {passive: true});
+document.querySelector('main').addEventListener('touchend', e => {
+  if (!swipe) return;
+  const t = e.changedTouches[0], dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
+  if (Math.abs(dx) > 70 && Math.abs(dy) < 45 && Date.now() - swipe.at < 600) {
+    const i = tabBtns.findIndex(x => x.dataset.t === tab) + (dx < 0 ? 1 : -1);
+    if (tabBtns[i]) showTab(tabBtns[i].dataset.t);
+  }
+  swipe = null;
+}, {passive: true});
 
 // ================================================================== PRUEBA A/B
 // Por aparato: mensajes del puente por hora (si le cuesta, repite más) y cuántos contesta.
