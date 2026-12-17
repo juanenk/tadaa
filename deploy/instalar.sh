@@ -60,7 +60,7 @@ systemctl stop tadaa-agent 2>/dev/null || true
 systemctl stop tadaa-relay 2>/dev/null || true
 
 echo "== Code in $DEST"
-if [ -d "$DEST/.git" ] && git -C "$DEST" remote get-url origin | grep -q "juanenk/tadaa"; then
+if [ -d "$DEST/.git" ] && git -c safe.directory="$DEST" -C "$DEST" remote get-url origin 2>/dev/null | grep -q "juanenk/tadaa"; then
   sudo -u tadaa git -C "$DEST" fetch --quiet origin main
   sudo -u tadaa git -C "$DEST" reset --quiet --hard origin/main
 else
