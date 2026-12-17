@@ -13,8 +13,8 @@ MAX_DEVICES = 64
 MAX_LINKS = 256
 DUTY_WINDOW_S = 3600.0
 FCS_WINDOW = 500
-RECENT_FRAMES = 40       # raw frames kept for diagnosis (sent to the panel)
-RECENT_MAX_BYTES = 64
+RECENT_FRAMES = 60       # raw frames kept for diagnosis (sent to the panel)
+RECENT_MAX_BYTES = 128
 
 COUNTER_NAMES = (
     "rx_packets",      # complete packets read from the radio
@@ -97,6 +97,8 @@ class RelayStats:
     _fcs: deque = field(default_factory=lambda: deque(maxlen=FCS_WINDOW), repr=False)
     crc_kinds: Counter = field(default_factory=Counter)
     _recent: deque = field(default_factory=lambda: deque(maxlen=RECENT_FRAMES), repr=False)
+    #: frequency offsets (Hz) of the last frames with a valid checksum
+    _foff: deque = field(default_factory=lambda: deque(maxlen=200), repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     # ------------------------------------------------------------ counters
@@ -115,11 +117,14 @@ class RelayStats:
         with self._lock:
             self._fcs.append(ok)
 
-    def note_raw(self, raw: bytes, rssi_dbm: float, kind: str | None) -> None:
+    def note_raw(self, raw: bytes, rssi_dbm: float, kind: str | None, freq_off_hz: int = 0) -> None:
         """Every received frame, parseable or not: checksum kind + a short history for diagnosis."""
         with self._lock:
             self.crc_kinds[kind or "none"] += 1
-            self._recent.append((round(time.time(), 1), round(rssi_dbm, 1), kind, raw[:RECENT_MAX_BYTES].hex()))
+            self._recent.append((round(time.time(), 1), round(rssi_dbm, 1), kind, len(raw), freq_off_hz,
+                                 raw[:RECENT_MAX_BYTES].hex()))
+            if kind and rssi_dbm > -100:
+                self._foff.append(freq_off_hz)
 
     def fcs_ratio(self) -> tuple[float | None, int]:
         with self._lock:
@@ -224,7 +229,10 @@ class RelayStats:
                 },
                 "fcs": {"valid_ratio": None if ratio is None else round(ratio, 3), "sample": n,
                         "kinds": dict(self.crc_kinds)},
-                "recent_frames": [{"t": t, "rssi": r, "crc": k, "hex": h} for t, r, k, h in self._recent],
+                "recent_frames": [{"t": t, "rssi": r, "crc": k, "len": n, "foff": fo, "hex": h}
+                                  for t, r, k, n, fo, h in self._recent],
+                "freq_offset": ({"n": len(self._foff), "avg_hz": round(sum(self._foff) / len(self._foff)),
+                                 "min_hz": min(self._foff), "max_hz": max(self._foff)} if self._foff else None),
                 "pans": dict(self.pans.most_common(8)),
                 "frame_types": dict(self.frame_types),
                 "devices": [d.to_dict() for d in

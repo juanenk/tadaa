@@ -33,6 +33,7 @@ from tadaa.cc1101.registers import (
     PKTCTRL0_VARIABLE_LENGTH,
     PKTCTRL0_CRC_EN,
     PKTCTRL1_APPEND_STATUS,
+    XTAL_FREQ_HZ,
 )
 
 #: Largest frame accepted (IEEE 802.15.4 aMaxPHYPacketSize).
@@ -63,6 +64,8 @@ class RxPacket:
     rssi_dbm: float
     lqi: int
     crc_ok: bool = False
+    #: Demodulator's estimate of how far the sender is from our frequency (Hz).
+    freq_off_hz: int = 0
 
 
 class RxError(Exception):
@@ -218,7 +221,10 @@ def read_packet(driver, *, timeout_s: float = 0.06, max_len: int = MAX_FRAME_LEN
     rssi = driver.rssi_to_dbm(buf[length])
     lqi = buf[length + 1] & 0x7F
     crc_ok = bool(buf[length + 1] & 0x80)
-    return RxPacket(raw=raw, rssi_dbm=rssi, lqi=lqi, crc_ok=crc_ok)
+    fe = driver.read_status_register(StatusReg.FREQEST)
+    fe = fe - 256 if fe > 127 else fe
+    return RxPacket(raw=raw, rssi_dbm=rssi, lqi=lqi, crc_ok=crc_ok,
+                    freq_off_hz=round(fe * XTAL_FREQ_HZ / 2**14))
 
 
 def airtime_s(frame_len: int, baud: int, preamble_bytes: int = 4) -> float:

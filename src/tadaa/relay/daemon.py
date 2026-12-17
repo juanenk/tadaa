@@ -82,7 +82,8 @@ class RelayDaemon:
         ratio, n = self.stats.fcs_ratio()
         return n >= self.FCS_AUTO_MIN_SAMPLE and ratio is not None and ratio >= self.FCS_AUTO_MIN_RATIO
 
-    def process_packet(self, raw: bytes, rssi_dbm: float, lqi: int = 0, crc_ok: bool = False) -> str:
+    def process_packet(self, raw: bytes, rssi_dbm: float, lqi: int = 0, crc_ok: bool = False,
+                       freq_off_hz: int = 0) -> str:
         """Decide what to do with one received packet.
 
         Returns the outcome: "queued", or the reason it was not relayed
@@ -95,7 +96,7 @@ class RelayDaemon:
         st.last_rx_at = now_wall
         st.last_rssi = rssi_dbm
         kind = "chip" if crc_ok else crc_kind(raw)
-        st.note_raw(raw, rssi_dbm, kind)
+        st.note_raw(raw, rssi_dbm, kind, freq_off_hz)
 
         ok = kind is not None
         try:
@@ -263,7 +264,7 @@ class RelayDaemon:
             self.stats.inc(f"rx_{exc.kind}")
             return True
         if pkt is not None:
-            self.process_packet(pkt.raw, pkt.rssi_dbm, pkt.lqi, pkt.crc_ok)
+            self.process_packet(pkt.raw, pkt.rssi_dbm, pkt.lqi, pkt.crc_ok, pkt.freq_off_hz)
             return True
         return self._send_due()
 
