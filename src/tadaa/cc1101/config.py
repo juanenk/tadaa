@@ -114,6 +114,19 @@ class RadioConfig:
 # We add a range of rates and modulations to maximise detection probability.
 # ---------------------------------------------------------------------------
 SCAN_CONFIGS: list[RadioConfig] = [
+    # Measured with tadaa-escucha on a real V3+ installation (2026-12-17): only
+    # this combination gave frames with a valid chip CRC (868.35 and 868.40 MHz
+    # both did; 868.30 MHz none). The default relay config.
+    RadioConfig(
+        name="tado_gfsk_50k",
+        frequency_hz=868_375_000,
+        data_rate_baud=50_000,
+        modulation=MOD_GFSK,
+        deviation_hz=25_000,
+        sync_word=SYNC_WORD_DEFAULT,
+        bandwidth_khz=200.0,
+    ),
+    # Upstream's guess; never produced a valid checksum here.
     # Primary Tado channel — GFSK 38.4 kBaud at 868.3 MHz
     # Tado uses CC1101 default sync word byte-swapped: 0x91D3
     RadioConfig(

@@ -166,9 +166,14 @@ def sniff(argv: list[str] | None = None) -> None:
             sys.exit(1)
     else:
         base = SCAN_CONFIGS[0]
+        freq = args.frequency
+        if freq == 868_300_000:
+            # Old service files pass the upstream value, which hears no Tado traffic.
+            logging.getLogger("tadaa").warning("Ignoring -f 868300000 (old default); using %d Hz", base.frequency_hz)
+            freq = None
         radio_cfg = RadioConfig(
             name=base.name,
-            frequency_hz=args.frequency,
+            frequency_hz=freq or base.frequency_hz,
             data_rate_baud=base.data_rate_baud,
             modulation=base.modulation,
             deviation_hz=base.deviation_hz,
@@ -211,16 +216,16 @@ def relay(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "-f", "--frequency",
         type=int,
-        required=True,
+        default=None,
         metavar="HZ",
-        help="Carrier frequency in Hz (e.g. 868300000)",
+        help="Carrier frequency in Hz (default: the preset's, 868375000)",
     )
     parser.add_argument(
         "-c", "--config",
         type=str,
         default=None,
         metavar="NAME",
-        help="Radio config preset name (default: tado_primary_gfsk_38k4)",
+        help="Radio config preset name (default: tado_gfsk_50k)",
     )
     parser.add_argument(
         "--stats-port",
@@ -333,7 +338,7 @@ def relay(argv: list[str] | None = None) -> None:
         stats_thread.start()
 
         print(
-            f"Relay daemon starting at {args.frequency / 1e6:.3f} MHz "
+            f"Relay daemon starting at {radio_cfg.frequency_hz / 1e6:.3f} MHz "
             f"(stats on {args.stats_host}:{args.stats_port})",
             flush=True,
         )

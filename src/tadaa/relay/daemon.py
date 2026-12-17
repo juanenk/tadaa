@@ -12,6 +12,7 @@ from tadaa.cc1101.config import RadioConfig, SCAN_CONFIGS
 from tadaa.cc1101.driver import CC1101Driver
 from tadaa.cc1101.registers import StatusReg
 from tadaa.packets.fcs import crc_kind
+from tadaa.packets.tado import parse_tado
 from tadaa.packets.ieee802154 import FrameType, MACFrame, parse_mac_frame
 from tadaa.relay.dedup import DeduplicationBuffer
 from tadaa.relay.metrics import DUTY_WINDOW_S, RelayStats
@@ -96,19 +97,23 @@ class RelayDaemon:
         kind = "chip" if crc_ok else crc_kind(raw)
         st.note_raw(raw, rssi_dbm, kind)
 
+        ok = kind is not None
         try:
-            frame = parse_mac_frame(raw)
+            # Tado frames (chip CRC) have their own header; anything else is
+            # read as IEEE 802.15.4 (kept for other setups and the tests).
+            frame = parse_tado(raw) if kind == "chip" else parse_mac_frame(raw)
         except (ValueError, IndexError):
             st.inc("rx_invalid")
             return "invalid"
 
-        ok = kind is not None
         st.note_fcs(ok)
         if not ok and self.fcs_enforced():
             st.inc("rx_fcs_bad")
             return "fcs_bad"
 
-        st.track(frame, rssi_dbm, lqi, now_wall)
+        # Only frames with a valid checksum create devices: noise never does.
+        if ok or self.settings.fcs_mode == "off":
+            st.track(frame, rssi_dbm, lqi, now_wall)
         s = self.settings
 
         if self._dedup.is_duplicate(raw):

@@ -193,7 +193,7 @@ def test_daemon_accepts_frames_with_chip_crc(env):
 
 def test_fcs_auto_mode_switches_on_with_fcs_traffic(env):
     clock, sim, drv = env
-    d = make_daemon(drv)
+    d = make_daemon(drv, fcs_mode="auto")
     assert not d.fcs_enforced()
     for i in range(60):
         d.stats.note_fcs(True)
@@ -266,3 +266,19 @@ def test_daemon_waits_for_channel_to_be_free_before_sending(env):
     sim.send_on_air(b, at=t + (6 + 1 + len(a)) * 8 / 38400 + 0.0005)
     pump(clock, d, 0.3)
     assert a in sim.sent and b in sim.sent
+
+
+def test_parse_tado_real_frame():
+    from tadaa.packets.tado import parse_tado
+    f = parse_tado(bytes.fromhex("255ccdab399b820e7c00803f"))
+    assert f.sequence_number == 0x5C
+    assert f.dest_pan_id == 0xABCD
+    assert f.dest_addr == bytes.fromhex("399b") and f.src_addr == bytes.fromhex("820e")
+
+
+def test_noise_creates_no_devices(env):
+    clock, sim, drv = env
+    d = make_daemon(drv)  # default fcs_mode "on"
+    sim.send_on_air(bytes.fromhex("b451b209f813ad639358a88878d59bb1"))  # random bytes, no CRC
+    pump(clock, d, 0.1)
+    assert d.stats.devices == {} and sim.sent == []

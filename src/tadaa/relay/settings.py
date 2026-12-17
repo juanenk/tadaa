@@ -31,8 +31,9 @@ class RelaySettings:
     rssi_skip_dbm: float | None = None
     #: Only relay frames of these PAN IDs (hex, e.g. "1a2b"). Empty = all.
     pan_ids: list[str] = field(default_factory=list)
-    #: auto: require a valid 802.15.4 FCS once the traffic shows it carries one.
-    fcs_mode: str = "auto"
+    #: on: relay only frames with a valid checksum (chip CRC or 802.15.4 FCS).
+    #: auto: require it once the traffic shows it carries one. off: relay all.
+    fcs_mode: str = "on"
     #: Relayed ACKs arrive 5-10 ms late, after the 802.15.4 ACK wait time.
     relay_acks: bool = False
     #: Re-initialise the radio if nothing is received for this long (s).

@@ -12,7 +12,7 @@ Group=tadaa
 SupplementaryGroups=spi gpio
 WorkingDirectory=/opt/tadaa
 StateDirectory=tadaa
-ExecStart=/opt/tadaa/venv/bin/tadaa-relay -f 868300000 --stats-host 127.0.0.1 --stats-port 8080 --settings /var/lib/tadaa/settings.json
+ExecStart=/opt/tadaa/venv/bin/tadaa-relay --stats-host 127.0.0.1 --stats-port 8080 --settings /var/lib/tadaa/settings.json
 Restart=always
 RestartSec=5
 # The RX loop pings systemd every 10 s; if it hangs for 60 s systemd restarts it.
