@@ -29,6 +29,7 @@ COUNTER_NAMES = (
     "skipped_pan",
     "skipped_strong",
     "skipped_duty",
+    "skipped_duty_calls",
     "skipped_ack",
     "skipped_stale",   # queued too long waiting for a free channel
     "tx_errors",

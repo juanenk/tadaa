@@ -24,6 +24,9 @@ log = logging.getLogger(__name__)
 __all__ = ["RelayDaemon", "RelayStats"]
 
 
+#: Tado frames up to this length are the bridge's short calls (12 bytes), not messages.
+TADO_CALL_MAX_LEN = 12
+
 class RelayDaemon:
     """Receive-filter-deduplicate-retransmit daemon for CC1101.
 
@@ -138,9 +141,17 @@ class RelayDaemon:
             st.inc("skipped_strong")
             return "strong"
         air = radio.airtime_s(len(raw), self._config.data_rate_baud)
-        if st.airtime_last_hour() + air > s.duty_limit_pct / 100 * DUTY_WINDOW_S:
-            st.inc("skipped_duty")
-            return "duty"
+        if not s.duty_unlimited:
+            limit = s.duty_limit_pct / 100 * DUTY_WINDOW_S
+            # The bridge's short wake-up calls come by the thousand per hour; they may
+            # only use part of the budget, so the real messages (long frames: orders
+            # and replies, a few per minute) are still relayed when calls are dropped.
+            call = self._config.sync_mode == 3 and len(raw) <= TADO_CALL_MAX_LEN
+            if call:
+                limit *= s.calls_share_pct / 100
+            if st.airtime_last_hour() + air > limit:
+                st.inc("skipped_duty_calls" if call else "skipped_duty")
+                return "duty"
 
         now = time.monotonic()
         due = now + random.uniform(self.JITTER_MIN_S, self.JITTER_MAX_S)

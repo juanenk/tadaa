@@ -387,7 +387,8 @@ function renderNow() {
     $('lastrx').className = 'v ' + (silence < 300 ? 'good' : silence < 1800 ? 'warnc' : 'badc');
     $('lastrxtxt').textContent = r.last_packet_rssi != null ? 'señal ' + nf(r.last_packet_rssi) + ' dBm' : '';
     $('duty').textContent = nf(r.duty.pct_last_hour, 2) + ' %';
-    $('dutytxt').textContent = 'límite ' + nf(r.settings?.duty_limit_pct ?? 0.9, 2) + ' %';
+    $('dutytxt').textContent = r.settings?.duty_unlimited ? 'SIN LÍMITE (modo pruebas)'
+      : 'límite ' + nf(r.settings?.duty_limit_pct ?? 0.9, 2) + ' % · llamadas hasta ' + nf((r.settings?.duty_limit_pct ?? 0.9) * (r.settings?.calls_share_pct ?? 50) / 100, 2) + ' %';
     $('up').textContent = r.uptime.replace(/ \d+s$/, '');
     $('uptxt').textContent = 'relay · Raspberry ' + (sys.uptime_s ? dur(sys.uptime_s) : '-');
   } else {
@@ -447,6 +448,8 @@ function renderNow() {
   if (r?.settings && !$('now').contains(document.activeElement)) {
     const st = r.settings;
     $('s_duty').value = st.duty_limit_pct;
+    $('s_calls').value = st.calls_share_pct ?? 50;
+    $('s_nolimit').checked = !!st.duty_unlimited;
     $('s_rssi').value = st.rssi_skip_dbm ?? '';
     $('s_fcs').value = st.fcs_mode;
     $('s_reinit').value = Math.round(st.no_rx_reinit_s / 60);
@@ -496,6 +499,8 @@ async function showOutput(id, c) {
 $('s_save').onclick = async () => {
   const args = {
     duty_limit_pct: parseFloat($('s_duty').value),
+    calls_share_pct: parseInt($('s_calls').value, 10),
+    duty_unlimited: $('s_nolimit').checked,
     rssi_skip_dbm: $('s_rssi').value === '' ? null : parseFloat($('s_rssi').value),
     pan_ids: $('s_pan').value ? [$('s_pan').value] : [],
     fcs_mode: $('s_fcs').value,

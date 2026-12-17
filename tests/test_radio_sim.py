@@ -309,3 +309,28 @@ def test_parse_tado_unknown_long_layout_has_no_addresses():
     from tadaa.packets.tado import parse_tado
     f = parse_tado(bytes.fromhex("69ec0d04001bc5073171aabbccddeeff00112233445566"))
     assert f.src_addr is None and f.dest_addr is None
+
+
+def _tado_daemon(drv, **settings):
+    d = RelayDaemon(drv, TADO_CFG, settings=RelaySettings(**settings))
+    d.configure_radio()
+    return d
+
+
+def test_calls_use_only_part_of_the_duty_budget(env):
+    """Over half the budget, short calls are dropped but long messages still go out."""
+    clock, sim, drv = env
+    d = _tado_daemon(drv)
+    d.stats.add_airtime(0.6 * 0.9 / 100 * 3600)   # 60 % of the budget already used
+    call = bytes.fromhex("25e5cdab3930820ef800803f")
+    msg = bytes.fromhex("42eeaf3039853107c51b00eba9713107c51b00040daca2350c803f")
+    assert d.process_packet(call, -80.0, crc_ok=True) == "duty"
+    assert d.process_packet(msg, -80.0, crc_ok=True) == "queued"
+    assert d.stats.counters["skipped_duty_calls"] == 1
+
+
+def test_duty_unlimited_setting(env):
+    clock, sim, drv = env
+    d = _tado_daemon(drv, duty_unlimited=True)
+    d.stats.add_airtime(3600)  # far over any limit
+    assert d.process_packet(bytes.fromhex("25e5cdab3930820ef800803f"), -80.0, crc_ok=True) == "queued"

@@ -26,6 +26,11 @@ class RelaySettings:
     #: Stop retransmitting when the air time of the last hour reaches this
     #: percentage (EU 868.0-868.6 MHz limit: 1 %).
     duty_limit_pct: float = 0.9
+    #: Share of that budget the bridge's short calls may use (the rest is kept
+    #: for real messages).
+    calls_share_pct: int = 50
+    #: Testing only: ignore the limit (over 1 % is not allowed in the EU band).
+    duty_unlimited: bool = False
     #: Do not retransmit frames received stronger than this (dBm): if the
     #: relay hears them that well, the bridge does too. None = relay all.
     rssi_skip_dbm: float | None = None
@@ -51,7 +56,7 @@ class RelaySettings:
         """Validate and apply *changes*; raise ValueError on bad input."""
         clean: dict = {}
         for k, v in changes.items():
-            if k == "paused" or k == "relay_acks":
+            if k in ("paused", "relay_acks", "duty_unlimited"):
                 if not isinstance(v, bool):
                     raise ValueError(f"{k} must be true/false")
                 clean[k] = v
@@ -59,6 +64,11 @@ class RelaySettings:
                 v = float(v)
                 if not 0.05 <= v <= 1.0:
                     raise ValueError("duty_limit_pct must be between 0.05 and 1.0")
+                clean[k] = v
+            elif k == "calls_share_pct":
+                v = int(v)
+                if not 10 <= v <= 100:
+                    raise ValueError("calls_share_pct must be between 10 and 100")
                 clean[k] = v
             elif k == "rssi_skip_dbm":
                 if v is None or v == "":
