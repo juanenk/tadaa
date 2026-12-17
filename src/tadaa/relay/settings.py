@@ -44,6 +44,9 @@ class RelaySettings:
     #: Re-create the bridge's wake-up bursts instead of echoing single calls,
     #: with each countdown rewritten for the moment it is sent (see daemon).
     regen_bursts: bool = True
+    #: A/B test: relay only in even UTC hours, listen only in odd ones, to
+    #: compare how the valves fare with and without the relay.
+    ab_test: bool = False
     #: on: relay only frames with a valid checksum (chip CRC or 802.15.4 FCS).
     #: auto: require it once the traffic shows it carries one. off: relay all.
     fcs_mode: str = "on"
@@ -64,7 +67,7 @@ class RelaySettings:
         """Validate and apply *changes*; raise ValueError on bad input."""
         clean: dict = {}
         for k, v in changes.items():
-            if k in ("paused", "relay_acks", "duty_unlimited", "help_broadcasts", "regen_bursts"):
+            if k in ("paused", "relay_acks", "duty_unlimited", "help_broadcasts", "regen_bursts", "ab_test"):
                 if not isinstance(v, bool):
                     raise ValueError(f"{k} must be true/false")
                 clean[k] = v

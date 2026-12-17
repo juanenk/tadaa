@@ -402,3 +402,24 @@ def test_bursts_can_be_echoed_as_before(env):
     assert d.process_packet(_call(248), -80.0, crc_ok=True) == "queued"
     run_until(clock, d._send_due, lambda: bool(sim.sent))
     assert sim.sent == [_call(248)]
+
+
+def test_ab_test_relays_only_in_even_hours(env):
+    clock, sim, drv = env
+    d = _tado_daemon(drv, ab_test=True, regen_bursts=False)
+    while int(clock.time() // 3600) % 2:
+        clock.sleep(600)
+    assert d.process_packet(_call(248, seq=1), -80.0, crc_ok=True) == "queued"
+    clock.sleep(3600)
+    assert d.process_packet(_call(248, seq=2), -80.0, crc_ok=True) == "ab_off"
+    assert d.stats.counters["skipped_ab"] == 1
+
+
+def test_messages_are_counted_apart_from_calls(env):
+    clock, sim, drv = env
+    d = _tado_daemon(drv, paused=True)
+    d.process_packet(_call(248), -80.0, crc_ok=True)
+    d.process_packet(bytes.fromhex("69ec632439853107c51b00eba9713107c51b00") + bytes(24), -80.0, crc_ok=True)
+    d.process_packet(bytes.fromhex("42eeafeba9713107c51b002439853107c51b00040daca2350c803f"), -80.0, crc_ok=True)
+    v = d.stats.devices["3924"]
+    assert (v.to_rx, v.msg_to, v.msg_from) == (2, 1, 1)

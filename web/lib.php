@@ -83,7 +83,10 @@ function db(): PDO {
     $pdo->exec('CREATE TABLE IF NOT EXISTS alerts (k TEXT PRIMARY KEY, active INTEGER NOT NULL, since INTEGER NOT NULL,
         text TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0)');
     // Columnas añadidas después: cuándo llamó el puente a cada aparato y cuántas veces por hora
-    $add = ['devices' => ['last_to' => 'INTEGER NOT NULL DEFAULT 0'], 'dev_hour' => ['called' => 'INTEGER NOT NULL DEFAULT 0']];
+    // mute: sin avisos de conexión. mto/mfrom: mensajes largos al aparato / del aparato (prueba A/B)
+    $add = ['devices' => ['last_to' => 'INTEGER NOT NULL DEFAULT 0', 'mute' => 'INTEGER NOT NULL DEFAULT 0',
+            'prev_mto' => 'INTEGER NOT NULL DEFAULT 0', 'prev_mfrom' => 'INTEGER NOT NULL DEFAULT 0'],
+        'dev_hour' => ['called' => 'INTEGER NOT NULL DEFAULT 0', 'mto' => 'INTEGER NOT NULL DEFAULT 0', 'mfrom' => 'INTEGER NOT NULL DEFAULT 0']];
     foreach ($add as $t => $cols) {
         $have = array_column($pdo->query("PRAGMA table_info($t)")->fetchAll(), 'name');
         foreach ($cols as $c => $def) if (!in_array($c, $have, true)) $pdo->exec("ALTER TABLE $t ADD COLUMN $c $def");
@@ -191,7 +194,7 @@ function evaluate_alerts(?int $now = null): array {
         if (!isset($want['offline'])) {
             $refNow = (int)($d['relay']['time'] ?? $L['ts']);
             $lim = $a['device_missing_h'] * 3600;
-            $st = db()->query("SELECT addr, name, last_seen FROM devices WHERE hidden = 0 AND name != ''");
+            $st = db()->query("SELECT addr, name, last_seen FROM devices WHERE hidden = 0 AND mute = 0 AND name != ''");
             foreach ($st as $dev) {
                 if ($dev['last_seen'] > 0 && $refNow - (int)$dev['last_seen'] > $lim) {
                     $want['dev:' . $dev['addr']] = $dev['name'] . ' no se oye desde hace ' . human_secs($refNow - (int)$dev['last_seen']);
@@ -217,6 +220,14 @@ function evaluate_alerts(?int $now = null): array {
             $msgs[] = '⚠️ ' . htmlspecialchars($text);
         } else {
             $pdo->prepare('UPDATE alerts SET text = ? WHERE k = ?')->execute([$text, $k]);
+        }
+    }
+    // Aparatos marcados «sin avisos»: su aviso se quita sin mandar «resuelto».
+    $muted = array_flip(array_map(fn($a) => 'dev:' . $a, db()->query('SELECT addr FROM devices WHERE mute = 1')->fetchAll(PDO::FETCH_COLUMN)));
+    foreach ($cur as $k => $r) {
+        if (!isset($want[$k]) && isset($muted[$k])) {
+            $pdo->prepare('UPDATE alerts SET active = 0 WHERE k = ?')->execute([$k]);
+            unset($cur[$k]);
         }
     }
     foreach ($cur as $k => $r) {

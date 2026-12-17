@@ -31,6 +31,7 @@ COUNTER_NAMES = (
     "skipped_duty",
     "skipped_duty_calls",
     "skipped_other",
+    "skipped_ab",      # A/B test: hour with relaying off
     "skipped_ack",
     "skipped_stale",   # queued too long waiting for a free channel
     "skipped_late_call",  # wake-up call heard too late to re-create its burst
@@ -60,6 +61,8 @@ class Device:
     relayed: int = 0       # of those, retransmitted
     to_rx: int = 0         # frames addressed to it that the relay heard
     last_to: float = 0.0   # when one of those was last heard (wall time)
+    msg_to: int = 0        # of those, real messages (longer than a wake-up call)
+    msg_from: int = 0      # messages (not calls) sent by this device
     beacons: int = 0
     rssi_avg: float | None = None
     rssi_last: float | None = None
@@ -75,6 +78,8 @@ class Device:
             "relayed": self.relayed,
             "to_rx": self.to_rx,
             "last_to": round(self.last_to),
+            "msg_to": self.msg_to,
+            "msg_from": self.msg_from,
             "beacons": self.beacons,
             "rssi_avg": None if self.rssi_avg is None else round(self.rssi_avg, 1),
             "rssi_last": self.rssi_last,
@@ -162,6 +167,7 @@ class RelayStats:
         dst = addr_str(frame.dest_addr)
         pan = f"{frame.src_pan_id:04x}" if frame.src_pan_id is not None else (
             f"{frame.dest_pan_id:04x}" if frame.dest_pan_id is not None else None)
+        msg = frame.raw is not None and len(frame.raw) > 12  # not a 12-byte wake-up call
         with self._lock:
             self.frame_types[frame.frame_type.name] += 1
             if pan:
@@ -169,6 +175,7 @@ class RelayStats:
             if src and src != "ffff":
                 d = self._device(src, now)
                 d.rx += 1
+                d.msg_from += msg
                 d.last_seen = now
                 d.rssi_last = round(rssi, 1)
                 d.lqi_last = lqi
@@ -180,6 +187,7 @@ class RelayStats:
             if dst and dst != "ffff":
                 t = self._device(dst, now)
                 t.to_rx += 1
+                t.msg_to += msg
                 t.last_to = now
             if src:
                 key = f"{src}>{dst or 'ffff'}"

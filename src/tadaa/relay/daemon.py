@@ -43,6 +43,11 @@ MSG_MIN_LEN = 43
 WAKE_MARGIN_S = 0.002
 
 
+def ab_off_hour(t: float) -> bool:
+    """A/B test: odd UTC hours are the ones without relaying."""
+    return int(t // 3600) % 2 == 1
+
+
 def is_tado_call(raw: bytes) -> bool:
     return len(raw) == TADO_CALL_MAX_LEN and raw[0] == 0x25
 
@@ -164,6 +169,9 @@ class RelayDaemon:
         if s.paused:
             st.inc("skipped_paused")
             return "paused"
+        if s.ab_test and ab_off_hour(time.time()):
+            st.inc("skipped_ab")
+            return "ab_off"
         if s.pan_ids:
             pan = frame.dest_pan_id if frame.dest_pan_id is not None else frame.src_pan_id
             if pan is None or f"{pan:04x}" not in s.pan_ids:

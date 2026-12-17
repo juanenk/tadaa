@@ -63,6 +63,7 @@ async function refresh() {
   renderTop();
   if (!editing && !drag) renderMap();
   renderDevList();
+  renderAB();
   if (sel) renderDevPanel(false);
   renderNow();
   renderCfg();
@@ -94,6 +95,32 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   tab = b.dataset.t;
   if (tab === 'hist') { loadHist(); renderEvents(); }
 });
+
+// ================================================================== PRUEBA A/B
+// Por aparato: mensajes del puente por hora (si le cuesta, repite más) y cuántos contesta.
+function renderAB() {
+  const ab = S.ab, card = $('abcard');
+  card.classList.toggle('hide', !ab);
+  if (!ab) return;
+  const h = ab.hours, hourNow = Math.floor((S.d?.relay?.time || S.now) / 3600);
+  const head = (ab.running ? `En marcha desde ${new Date(ab.from * 1000).toLocaleString('es-ES', {dateStyle: 'short', timeStyle: 'short'})}. `
+      + `Ahora: <b>${hourNow % 2 ? 'sin relay' : 'con relay'}</b> hasta las ${new Date((hourNow + 1) * 3600000).toLocaleTimeString('es-ES', {timeStyle: 'short'})}. `
+      : 'Terminada. ') + `Horas completas: ${h.on} con relay y ${h.off} sin relay.`;
+  const rate = x => x && x.mto ? Math.min(100, Math.round(100 * x.mfrom / x.mto)) : null;
+  const perH = (x, n) => x && n ? nf(x.mto / n) : '-';
+  const rows = S.devices.filter(d => ab.devices[d.addr] && d.role !== 'bridge' && !d.hidden).map(d => {
+    const on = ab.devices[d.addr].on, off = ab.devices[d.addr].off, ron = rate(on), roff = rate(off);
+    const verdict = ron == null || roff == null || (on.mto + off.mto) < 20 ? '<span class="mut">faltan datos</span>'
+      : ron - roff >= 5 ? '<span class="good">mejor con relay</span>' : roff - ron >= 5 ? '<span class="badc">peor con relay</span>' : 'igual';
+    return `<tr><td>${helped(d) ? '★ ' : ''}${esc(d.label)}</td><td class="n">${perH(on, h.on)} · ${ron ?? '-'} %</td>`
+      + `<td class="n">${perH(off, h.off)} · ${roff ?? '-'} %</td><td>${verdict}</td></tr>`;
+  }).join('');
+  $('abbody').innerHTML = `<p class="mut">${head}</p>
+    <div class="tablewrap"><table class="list"><tr><th>Aparato</th><th>Con relay</th><th>Sin relay</th><th></th></tr>${rows}</table></div>
+    <p class="mut">Cada celda: mensajes del puente por hora · % que el aparato contesta. Si el relay ayuda, con relay el puente
+    repite menos (menos mensajes por hora) y el aparato contesta más. Hacen falta al menos 1–2 días para que sea fiable.
+    En los aparatos lejos del relay el % no sirve: el relay no oye sus respuestas.</p>`;
+}
 
 // ================================================================== MAPA
 const W = 1000, H = 640, RELAY_DEF = [420, 320];
@@ -213,7 +240,7 @@ function renderMap() {
     const st = devStatus(d, now);
     const sub = d.role === 'bridge' ? (d.rssi_avg != null ? nf(d.rssi_avg) + ' dBm · ' : '') + ago(d.last_seen, now)
       : st.t + (d.conn_pct != null ? ' · ' + d.conn_pct + ' %' : '') + (d.rssi_avg != null ? ' · ' + nf(d.rssi_avg) + ' dBm' : '');
-    node(d.addr, pos[d.addr], d.role === 'bridge' ? 34 : 28, st.c, d.role, (helped(d) ? '★ ' : '') + d.label, sub, svg);
+    node(d.addr, pos[d.addr], d.role === 'bridge' ? 34 : 28, st.c, d.role, (helped(d) ? '★ ' : '') + d.label + (d.mute ? ' 🔕' : ''), sub, svg);
   });
   const wrap = svg.parentElement;
   if (!wrap.dataset.centered && wrap.scrollWidth > wrap.clientWidth) {
@@ -296,7 +323,7 @@ function renderDevList() {
   $('devlist').innerHTML = devs.length ? `<tr><th>Dispositivo</th><th>Tipo</th><th>Oído</th><th>Conexión 24 h</th><th>Señal</th><th class="n">Reenviados 24 h</th><th class="n">Total</th></tr>` +
     devs.map(d => {
       const st = devStatus(d, now);
-      return `<tr data-a="${esc(d.addr)}"><td><span class="dot" style="--c:${st.c}"></span>${esc(d.label)}${d.hidden ? ' <span class="mut">(oculto)</span>' : ''}</td>
+      return `<tr data-a="${esc(d.addr)}"><td><span class="dot" style="--c:${st.c}"></span>${esc(d.label)}${d.mute ? ' 🔕' : ''}${d.hidden ? ' <span class="mut">(oculto)</span>' : ''}</td>
         <td>${esc(S.roles[d.role] || d.role)}</td><td>${esc(ago(d.last_seen, now))}</td>
         <td>${d.role === 'bridge' || d.conn_pct == null ? '-' : esc(d.conn_pct + ' % (' + st.t + ')')}</td><td>${esc(rssiTxt(d.rssi_avg))}</td>
         <td class="n">${nf(d.relayed_24h)}</td><td class="n">${nf(d.relayed_total)}</td></tr>`;
@@ -337,6 +364,8 @@ async function renderDevPanel(loadChart) {
       <button class="btn" id="dsave">Guardar</button>
     </div>
     <label class="inline"><input type="checkbox" id="dh" ${d.hidden ? 'checked' : ''}> Ocultar del mapa (por ejemplo, si es de un vecino)</label>
+    ${d.role === 'bridge' ? '' : `<label class="inline"><input type="checkbox" id="dmute" ${d.mute ? 'checked' : ''}> 🔕 Sin avisos de conexión
+      <span class="mut">(no te avisa si deja de oírse; útil para los que están lejos y la pierden de vez en cuando)</span></label>`}
     ${d.role === 'bridge' ? '' : `<label class="inline"><input type="checkbox" id="dhelp" ${helped(d) ? 'checked' : ''}> ★ Ayudar a este aparato
       <span class="mut">(si marcas alguno, el relay solo reenvía lo que va a ellos o viene de ellos; ${helpList().length ? 'ahora: ' + helpList().length + ' marcado(s)' : 'ahora ayuda a todos'})</span></label>`}
     <div class="grid" style="margin-top:12px">
@@ -359,8 +388,13 @@ async function renderDevPanel(loadChart) {
     <div id="dlinks" class="mut" style="margin-top:8px"></div>
     <p style="margin-top:14px"><button class="btn sec small" id="dforget">Olvidar este dispositivo</button></p>`;
   $('dpclose').onclick = () => selectDevice(d.addr);
+  if ($('dmute')) $('dmute').onchange = async () => {
+    const r = await api('device_save', {addr: d.addr, name: $('dn').value, role: $('dr').value, hidden: $('dh').checked, mute: $('dmute').checked});
+    if (r.ok) await refresh();
+  };
   $('dsave').onclick = async () => {
-    const r = await api('device_save', {addr: d.addr, name: $('dn').value, role: $('dr').value, hidden: $('dh').checked});
+    const r = await api('device_save', {addr: d.addr, name: $('dn').value, role: $('dr').value, hidden: $('dh').checked,
+      ...($('dmute') ? {mute: $('dmute').checked} : {})});
     if (r.ok) { await refresh(); renderDevPanel(true); }
   };
   if ($('dhelp')) $('dhelp').onchange = async () => {
@@ -478,6 +512,7 @@ function renderNow() {
     $('s_acks').checked = !!st.relay_acks;
     $('s_bcast').checked = st.help_broadcasts !== false;
     $('s_regen').checked = st.regen_bursts !== false;
+    $('s_ab').checked = !!st.ab_test;
     const hl = st.help_addrs || [];
     $('s_help').textContent = hl.length ? 'Solo para: ' + hl.map(a => (S.devices.find(x => x.addr === a)?.label) || a.toUpperCase()).join(', ')
       : 'A todos los aparatos. Para ayudar solo a algunos, márcalos con ★ en su ficha del mapa.';
@@ -535,6 +570,7 @@ $('s_save').onclick = async () => {
     relay_acks: $('s_acks').checked,
     help_broadcasts: $('s_bcast').checked,
     regen_bursts: $('s_regen').checked,
+    ab_test: $('s_ab').checked,
   };
   const id = await sendCmd('settings', args);
   $('s_msg').textContent = id ? 'Enviado: se aplica en menos de 30 s.' : '';
