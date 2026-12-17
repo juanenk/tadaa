@@ -458,7 +458,36 @@ def escucha(argv: list[str] | None = None) -> None:
                         help="Instead of listening for energy, try frequency/rate/sync combinations around "
                              "868.4 MHz and count frames with a valid checksum")
     parser.add_argument("--segundos", type=float, default=15.0, help="Seconds per combination with --probar")
+    parser.add_argument("--afinar", action="store_true",
+                        help="Fine-tune deviation and bandwidth of the Tado config (about 6 minutes)")
     args = parser.parse_args(argv)
+
+    if args.afinar:
+        import json
+        from pathlib import Path
+        from tadaa.cc1101.config import SCAN_CONFIGS
+        from tadaa.cc1101.driver import CC1101Driver
+        from tadaa.sniffer import escucha as esc
+        base = SCAN_CONFIGS[0]
+        devs = [19_000, 25_000, 32_000, 40_000]
+        bws = [162.0, 203.0, 270.0, 325.0]
+        started = time.time()
+        print(f"Afinando {base.name} ({len(devs) * len(bws)} combinaciones, 6 vueltas de 3,5 s)", flush=True)
+        with CC1101Driver() as driver:
+            res = esc.afinar(driver, base, devs, bws, rounds=6, seconds_each=3.5)
+        ranked = sorted((r for r in res if r["strong"] >= 20), key=lambda r: (r["pct"], r["valid"]), reverse=True)
+        print("Mejores:")
+        for r in ranked[:5]:
+            print(f"  desviacion {r['dev']} Hz, ancho {r['bw']} kHz: {r['pct']} % ({r['valid']}/{r['strong']})")
+        prev = {}
+        try:
+            prev = json.loads(Path(args.output).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        prev["afinar"] = {"time": int(started), "base": base.name, "results": res}
+        Path(args.output).write_text(json.dumps(prev), encoding="utf-8")
+        print(f"Resultado guardado en {args.output}")
+        return
 
     if args.probar:
         import json

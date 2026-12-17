@@ -53,6 +53,7 @@ class Device:
     rx: int = 0            # frames sent by this device that the relay heard
     relayed: int = 0       # of those, retransmitted
     to_rx: int = 0         # frames addressed to it that the relay heard
+    last_to: float = 0.0   # when one of those was last heard (wall time)
     beacons: int = 0
     rssi_avg: float | None = None
     rssi_last: float | None = None
@@ -67,6 +68,7 @@ class Device:
             "rx": self.rx,
             "relayed": self.relayed,
             "to_rx": self.to_rx,
+            "last_to": round(self.last_to),
             "beacons": self.beacons,
             "rssi_avg": None if self.rssi_avg is None else round(self.rssi_avg, 1),
             "rssi_last": self.rssi_last,
@@ -166,7 +168,9 @@ class RelayStats:
                 if frame.frame_type == FrameType.BEACON:
                     d.beacons += 1
             if dst and dst != "ffff":
-                self._device(dst, now).to_rx += 1
+                t = self._device(dst, now)
+                t.to_rx += 1
+                t.last_to = now
             if src:
                 key = f"{src}>{dst or 'ffff'}"
                 if key not in self.links and len(self.links) >= MAX_LINKS:

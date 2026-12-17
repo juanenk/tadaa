@@ -50,3 +50,14 @@ def test_hold_points_at_the_busy_frequency(monkeypatch):
     assert sweeps >= 1 and best["mhz"] == 868.3
 
 
+
+
+def test_afinar_visits_every_combination(monkeypatch):
+    from tadaa.cc1101.config import SCAN_CONFIGS
+    monkeypatch.setattr(esc.radio, "_wait_state", lambda *a, **k: None, raising=False)
+    seen = []
+    monkeypatch.setattr(esc.radio, "configure", lambda drv, cfg, **k: seen.append((cfg.deviation_hz, cfg.bandwidth_khz)))
+    monkeypatch.setattr(esc.radio, "read_packet", lambda drv: None)
+    res = esc.afinar(FakeDriver(), SCAN_CONFIGS[0], [19_000, 25_000], [162.0, 203.0], rounds=2, seconds_each=0.01)
+    assert len(res) == 4 and len(seen) == 8
+    assert all(r["pct"] is None for r in res)

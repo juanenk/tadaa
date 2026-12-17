@@ -82,6 +82,12 @@ function db(): PDO {
         level TEXT NOT NULL DEFAULT \'info\', text TEXT NOT NULL)');
     $pdo->exec('CREATE TABLE IF NOT EXISTS alerts (k TEXT PRIMARY KEY, active INTEGER NOT NULL, since INTEGER NOT NULL,
         text TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0)');
+    // Columnas añadidas después: cuándo llamó el puente a cada aparato y cuántas veces por hora
+    $add = ['devices' => ['last_to' => 'INTEGER NOT NULL DEFAULT 0'], 'dev_hour' => ['called' => 'INTEGER NOT NULL DEFAULT 0']];
+    foreach ($add as $t => $cols) {
+        $have = array_column($pdo->query("PRAGMA table_info($t)")->fetchAll(), 'name');
+        foreach ($cols as $c => $def) if (!in_array($c, $have, true)) $pdo->exec("ALTER TABLE $t ADD COLUMN $c $def");
+    }
     return $pdo;
 }
 

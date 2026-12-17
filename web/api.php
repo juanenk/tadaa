@@ -176,6 +176,7 @@ function ingest_devices(array $r, int $started, int $now): void {
         $dTo = max(0, $to - ($same ? (int)$old['prev_to'] : 0));
         $dBc = max(0, $bc - ($same ? (int)$old['prev_beacons'] : 0));
         $lastSeen = (int)($dv['last_seen'] ?? 0);
+        $lastTo = (int)($dv['last_to'] ?? 0);
         if (!$old) {
             // Con la configuración de Tado solo cuentan paquetes con suma válida, así que también
             // se guardan los destinos (las válvulas a las que llama el puente) aunque no se les oiga.
@@ -195,12 +196,13 @@ function ingest_devices(array $r, int $started, int $now): void {
                 ->execute([$lastSeen, $dRx, $dRel, $dTo, $dBc, $dv['rssi_avg'] ?? null, $dv['rssi_last'] ?? null, $dv['lqi_last'] ?? null,
                     $dv['pan'] ?? null, $started, $rx, $rel, $to, $bc, $addr]);
         }
-        if ($dRx > 0 || $dRel > 0) {
-            $rssi = $dv['rssi_avg'] ?? null;
-            $pdo->prepare('INSERT INTO dev_hour (addr, ts, rx, relayed, rssi_sum, rssi_n) VALUES (?,?,?,?,?,?)
+        if ($lastTo > 0) $pdo->prepare('UPDATE devices SET last_to = max(last_to, ?) WHERE addr = ?')->execute([$lastTo, $addr]);
+        if ($dRx > 0 || $dRel > 0 || $dTo > 0) {
+            $rssi = $dRx > 0 ? ($dv['rssi_avg'] ?? null) : null;
+            $pdo->prepare('INSERT INTO dev_hour (addr, ts, rx, relayed, called, rssi_sum, rssi_n) VALUES (?,?,?,?,?,?,?)
                 ON CONFLICT(addr, ts) DO UPDATE SET rx = rx + excluded.rx, relayed = relayed + excluded.relayed,
-                rssi_sum = rssi_sum + excluded.rssi_sum, rssi_n = rssi_n + excluded.rssi_n')
-                ->execute([$addr, $hour, $dRx, $dRel, $rssi === null ? 0 : (float)$rssi, $rssi === null ? 0 : 1]);
+                called = called + excluded.called, rssi_sum = rssi_sum + excluded.rssi_sum, rssi_n = rssi_n + excluded.rssi_n')
+                ->execute([$addr, $hour, $dRx, $dRel, $dTo, $rssi === null ? 0 : (float)$rssi, $rssi === null ? 0 : 1]);
         }
     }
     // Rol automático (si el usuario no ha elegido otro): el puente es el que habla con todos,
@@ -232,16 +234,22 @@ function cmd_name(string $t): string {
 // ================================================================ panel
 function devices_merged(): array {
     $now = time();
-    $rows = db()->query('SELECT addr, name, role, x, y, hidden, first_seen, last_seen, rx_total, relayed_total, to_total, beacons_total,
+    $rows = db()->query('SELECT addr, name, role, x, y, hidden, first_seen, last_seen, last_to, rx_total, relayed_total, to_total, beacons_total,
         rssi_avg, rssi_last, lqi_last, pan FROM devices ORDER BY last_seen DESC')->fetchAll();
-    $st = db()->prepare('SELECT addr, sum(rx) rx, sum(relayed) relayed FROM dev_hour WHERE ts >= ? GROUP BY addr');
+    // Conectividad: de las horas en que el puente llamó al aparato, en cuántas se le oyó contestar
+    $st = db()->prepare('SELECT addr, sum(rx) rx, sum(relayed) relayed, sum(called) called,
+        sum(called > 0) h_called, sum(called > 0 AND rx > 0) h_ok FROM dev_hour WHERE ts >= ? GROUP BY addr');
     $st->execute([$now - 86400]);
     $day = [];
     foreach ($st as $r) $day[$r['addr']] = $r;
     foreach ($rows as &$r) {
         $r['rx_24h'] = (int)($day[$r['addr']]['rx'] ?? 0);
         $r['relayed_24h'] = (int)($day[$r['addr']]['relayed'] ?? 0);
-        foreach (['first_seen', 'last_seen', 'rx_total', 'relayed_total', 'to_total', 'beacons_total', 'hidden'] as $k) $r[$k] = (int)$r[$k];
+        $r['called_24h'] = (int)($day[$r['addr']]['called'] ?? 0);
+        $hc = (int)($day[$r['addr']]['h_called'] ?? 0);
+        $r['hours_called'] = $hc;
+        $r['conn_pct'] = $hc ? (int)round(100 * (int)$day[$r['addr']]['h_ok'] / $hc) : null;
+        foreach (['first_seen', 'last_seen', 'last_to', 'rx_total', 'relayed_total', 'to_total', 'beacons_total', 'hidden'] as $k) $r[$k] = (int)$r[$k];
         $r['label'] = device_label($r);
     }
     return $rows;

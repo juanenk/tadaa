@@ -34,6 +34,19 @@ function statusOf(ts, now) {
   if (a < 3 * 3600) return {c: 'var(--warn)', k: 'warn', t: 'hace rato'};
   return {c: 'var(--bad)', k: 'bad', t: 'perdido'};
 }
+// Estado de un aparato: no basta con «cuándo se le oyó». Si el puente lo está llamando
+// y no se le oye contestar, es justo el caso de una válvula que se queda sin conexión.
+function devStatus(d, now) {
+  const heard = d.last_seen ? now - d.last_seen : Infinity;
+  const called = d.last_to ? now - d.last_to : Infinity;
+  if (d.role !== 'bridge') {
+    if (heard < 900) return {c: 'var(--acc)', k: 'ok', t: 'contesta'};
+    if (called < 900 && d.last_to > (d.last_seen || 0) + 120) return {c: 'var(--bad)', k: 'bad', t: 'no contesta'};
+    if (!d.last_seen && d.last_to) return {c: 'var(--mut)', k: 'none', t: 'no se le oye'};
+  }
+  return statusOf(d.last_seen, now);
+}
+const connTxt = d => d.conn_pct == null ? '' : `contesta ${d.conn_pct} % de las horas`;
 const rssiTxt = r => r == null ? '-' : nf(r) + ' dBm';
 const rssiQ = r => r == null ? '' : r > -70 ? 'excelente' : r > -82 ? 'buena' : r > -92 ? 'justa' : 'débil';
 
@@ -151,7 +164,7 @@ function renderMap() {
   const links = el('g', {}, svg);
   devs.forEach(d => {
     const p = pos[d.addr];
-    const st = statusOf(d.last_seen, now);
+    const st = devStatus(d, now);
     const w = 2 + 10 * Math.log10(1 + d.relayed_24h) / Math.log10(1 + maxRel);
     const path = `M${p[0]},${p[1]} L${rp[0]},${rp[1]}`;
     const ln = el('path', {d: path, class: 'link' + (st.k !== 'ok' ? ' stale' : ''), stroke: st.c,
@@ -183,8 +196,9 @@ function renderMap() {
   }
 
   devs.forEach(d => {
-    const st = statusOf(d.last_seen, now);
-    const sub = (d.rssi_avg != null ? nf(d.rssi_avg) + ' dBm · ' : '') + ago(d.last_seen, now);
+    const st = devStatus(d, now);
+    const sub = d.role === 'bridge' ? (d.rssi_avg != null ? nf(d.rssi_avg) + ' dBm · ' : '') + ago(d.last_seen, now)
+      : st.t + (d.conn_pct != null ? ' · ' + d.conn_pct + ' %' : '') + (d.rssi_avg != null ? ' · ' + nf(d.rssi_avg) + ' dBm' : '');
     node(d.addr, pos[d.addr], d.role === 'bridge' ? 34 : 28, st.c, d.role, d.label, sub, svg);
   });
   const wrap = svg.parentElement;
@@ -265,11 +279,12 @@ $('showhidden').onchange = () => { renderMap(); renderDevList(); };
 function renderDevList() {
   const now = S.d?.relay?.time || S.now;
   const devs = visibleDevices();
-  $('devlist').innerHTML = devs.length ? `<tr><th>Dispositivo</th><th>Tipo</th><th>Oído</th><th>Señal</th><th class="n">Reenviados 24 h</th><th class="n">Total</th></tr>` +
+  $('devlist').innerHTML = devs.length ? `<tr><th>Dispositivo</th><th>Tipo</th><th>Oído</th><th>Conexión 24 h</th><th>Señal</th><th class="n">Reenviados 24 h</th><th class="n">Total</th></tr>` +
     devs.map(d => {
-      const st = statusOf(d.last_seen, now);
+      const st = devStatus(d, now);
       return `<tr data-a="${esc(d.addr)}"><td><span class="dot" style="--c:${st.c}"></span>${esc(d.label)}${d.hidden ? ' <span class="mut">(oculto)</span>' : ''}</td>
-        <td>${esc(S.roles[d.role] || d.role)}</td><td>${esc(ago(d.last_seen, now))}</td><td>${esc(rssiTxt(d.rssi_avg))}</td>
+        <td>${esc(S.roles[d.role] || d.role)}</td><td>${esc(ago(d.last_seen, now))}</td>
+        <td>${d.role === 'bridge' || d.conn_pct == null ? '-' : esc(d.conn_pct + ' % (' + st.t + ')')}</td><td>${esc(rssiTxt(d.rssi_avg))}</td>
         <td class="n">${nf(d.relayed_24h)}</td><td class="n">${nf(d.relayed_total)}</td></tr>`;
     }).join('') : '<tr><td class="mut">Ninguno todavía.</td></tr>';
   $('devlist').querySelectorAll('tr[data-a]').forEach(tr => tr.onclick = () => { selectDevice(tr.dataset.a); $('devpanel').scrollIntoView({behavior: 'smooth', block: 'nearest'}); });
@@ -298,7 +313,7 @@ async function renderDevPanel(loadChart) {
   const d = S.devices.find(x => x.addr === sel);
   if (!d) { sel = null; p.classList.add('hide'); return; }
   if (!loadChart && p.contains(document.activeElement)) return; // no pisar lo que se está escribiendo
-  const st = statusOf(d.last_seen, now);
+  const st = devStatus(d, now);
   p.innerHTML = `<div class="devhead"><div><h2>${esc(d.label)}</h2><span class="pill ${st.k === 'ok' ? '' : st.k === 'warn' ? 'warn' : 'bad'}">${esc(st.t)}</span>
       <span class="mut"> dirección ${esc(d.addr.toUpperCase())}${d.pan ? ' · red ' + esc(d.pan.toUpperCase()) : ''}</span></div>
       <button class="btn sec small" id="dpclose">Cerrar</button></div>
@@ -318,8 +333,9 @@ async function renderDevPanel(loadChart) {
       <table class="kv">
         <tr><td>Mensajes oídos (24 h / total)</td><td>${nf(d.rx_24h)} / ${nf(d.rx_total)}</td></tr>
         <tr><td>Reenviados (24 h / total)</td><td>${nf(d.relayed_24h)} / ${nf(d.relayed_total)}</td></tr>
-        <tr><td>Mensajes dirigidos a él</td><td>${nf(d.to_total)}</td></tr>
-        <tr><td>Balizas (beacons)</td><td>${nf(d.beacons_total)}</td></tr>
+        <tr><td>Llamadas del puente (24 h / total)</td><td>${nf(d.called_24h)} / ${nf(d.to_total)}</td></tr>
+        <tr><td>Última llamada del puente</td><td>${esc(d.last_to ? ago(d.last_to, now) : '-')}</td></tr>
+        <tr><td>Conexión (24 h)</td><td>${d.conn_pct == null ? '-' : esc(connTxt(d) + ' en que lo llamó el puente (' + d.hours_called + ' h)')}</td></tr>
       </table>
     </div>
     <div class="k" style="margin-top:8px">Últimas 48 horas</div>
