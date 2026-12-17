@@ -99,6 +99,8 @@ class RelayStats:
     _fcs: deque = field(default_factory=lambda: deque(maxlen=FCS_WINDOW), repr=False)
     crc_kinds: Counter = field(default_factory=Counter)
     _recent: deque = field(default_factory=lambda: deque(maxlen=RECENT_FRAMES), repr=False)
+    #: last valid long frames (the real messages, not the bridge's call bursts)
+    _recent_long: deque = field(default_factory=lambda: deque(maxlen=150), repr=False)
     #: frequency offsets (Hz) of the last frames with a valid checksum
     _foff: deque = field(default_factory=lambda: deque(maxlen=200), repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
@@ -127,6 +129,8 @@ class RelayStats:
                                  raw[:RECENT_MAX_BYTES].hex()))
             if kind and rssi_dbm > -100:
                 self._foff.append(freq_off_hz)
+            if kind and len(raw) > 12:
+                self._recent_long.append((round(time.time(), 2), round(rssi_dbm, 1), raw[:40].hex()))
 
     def fcs_ratio(self) -> tuple[float | None, int]:
         with self._lock:
@@ -235,6 +239,7 @@ class RelayStats:
                         "kinds": dict(self.crc_kinds)},
                 "recent_frames": [{"t": t, "rssi": r, "crc": k, "len": n, "foff": fo, "hex": h}
                                   for t, r, k, n, fo, h in self._recent],
+                "recent_long": [{"t": t, "rssi": r, "hex": h} for t, r, h in self._recent_long],
                 "freq_offset": ({"n": len(self._foff), "avg_hz": round(sum(self._foff) / len(self._foff)),
                                  "min_hz": min(self._foff), "max_hz": max(self._foff)} if self._foff else None),
                 "pans": dict(self.pans.most_common(8)),
