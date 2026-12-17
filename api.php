@@ -150,6 +150,14 @@ function ingest(array $s): never {
 function ingest_devices(array $r, int $started, int $now): void {
     $pdo = db();
     $hour = $now - $now % 3600;
+    // Hasta encontrar la configuración real de Tado (50 kBd, sync D391) el relay solo oía ruido,
+    // y cada paquete de ruido creaba un «dispositivo». Se borran una vez los que no tienen nombre.
+    if (($r['radio_config']['name'] ?? '') === 'tado_gfsk_50k' && !kv_get('purged_noise')) {
+        $pdo->exec("DELETE FROM dev_hour WHERE addr IN (SELECT addr FROM devices WHERE name IS NULL OR name = '')");
+        $n = $pdo->exec("DELETE FROM devices WHERE name IS NULL OR name = ''");
+        kv_set('purged_noise', $now);
+        add_event("Configuración de radio de Tado encontrada: borrados $n dispositivos falsos creados por el ruido", 'ok', $now);
+    }
     $get = $pdo->prepare('SELECT * FROM devices WHERE addr = ?');
     foreach (($r['devices'] ?? []) as $dv) {
         $addr = strtolower((string)($dv['addr'] ?? ''));
@@ -188,10 +196,15 @@ function ingest_devices(array $r, int $started, int $now): void {
                 ->execute([$addr, $hour, $dRx, $dRel, $rssi === null ? 0 : (float)$rssi, $rssi === null ? 0 : 1]);
         }
     }
-    // Rol automático: quien más beacons emite es el puente (si el usuario no ha elegido otro)
+    // Rol automático (si el usuario no ha elegido otro): el puente es el que habla con todos,
+    // o sea, el que más tráfico tiene con diferencia (o el que emite balizas 802.15.4).
     $hasBridge = (int)$pdo->query("SELECT count(*) FROM devices WHERE role = 'bridge'")->fetchColumn();
     if (!$hasBridge) {
         $b = $pdo->query('SELECT addr FROM devices WHERE beacons_total >= 20 ORDER BY beacons_total DESC LIMIT 1')->fetchColumn();
+        if (!$b) {
+            $top = $pdo->query('SELECT addr, rx_total + to_total AS t FROM devices ORDER BY t DESC LIMIT 2')->fetchAll();
+            if ($top && $top[0]['t'] >= 40 && (count($top) < 2 || $top[0]['t'] >= 1.5 * $top[1]['t'])) $b = $top[0]['addr'];
+        }
         if ($b) $pdo->prepare("UPDATE devices SET role = 'bridge' WHERE addr = ? AND role = 'unknown'")->execute([$b]);
     }
 }
