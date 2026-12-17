@@ -117,7 +117,7 @@ function renderAB() {
   }).join('');
   $('abbody').innerHTML = `<p class="mut">${head}</p>
     <div class="tablewrap"><table class="list"><tr><th>Aparato</th><th>Con relay</th><th>Sin relay</th><th></th></tr>${rows}</table></div>
-    <p class="mut">Cada celda: mensajes del puente por hora · % que el aparato contesta. Si el relay ayuda, con relay el puente
+    <p class="mut">Cada celda: mensajes del puente al aparato por hora · respuestas del aparato por cada 100 de esos mensajes (no llega a 100 aunque todo vaya bien: el puente también le manda acuses de recibo). Lo que importa es la diferencia entre las dos columnas. Si el relay ayuda, con relay el puente
     repite menos (menos mensajes por hora) y el aparato contesta más. Hacen falta al menos 1–2 días para que sea fiable.
     En los aparatos lejos del relay el % no sirve: el relay no oye sus respuestas.</p>`;
 }
