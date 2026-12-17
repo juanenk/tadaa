@@ -163,6 +163,11 @@ function ingest_devices(array $r, int $started, int $now): void {
         add_event($purge === 'purged_v2' ? "Formato de las tramas de Tado corregido: lista de dispositivos reiniciada ($n)"
             : "Configuración de radio de Tado encontrada: borrados $n dispositivos falsos creados por el ruido", 'ok', $now);
     }
+    // Prueba A/B: se apunta cuándo empieza y termina, para comparar horas con y sin relay
+    $ab = !empty($r['settings']['ab_test']);
+    $since = kv_get('ab_since');
+    if ($ab && !$since) { kv_set('ab_since', $now); add_event('Prueba A/B iniciada: el relay reenvía en las horas pares (UTC) y solo escucha en las impares', 'info', $now); }
+    if (!$ab && $since) { kv_set('ab_last', [$since, $now]); db()->prepare('DELETE FROM kv WHERE k = ?')->execute(['ab_since']); add_event('Prueba A/B terminada', 'info', $now); }
     $get = $pdo->prepare('SELECT * FROM devices WHERE addr = ?');
     foreach (($r['devices'] ?? []) as $dv) {
         $addr = strtolower((string)($dv['addr'] ?? ''));
@@ -175,6 +180,9 @@ function ingest_devices(array $r, int $started, int $now): void {
         $dRel = max(0, $rel - ($same ? (int)$old['prev_relayed'] : 0));
         $dTo = max(0, $to - ($same ? (int)$old['prev_to'] : 0));
         $dBc = max(0, $bc - ($same ? (int)$old['prev_beacons'] : 0));
+        $mto = (int)($dv['msg_to'] ?? 0); $mfrom = (int)($dv['msg_from'] ?? 0);
+        $dMto = max(0, $mto - ($same ? (int)$old['prev_mto'] : 0));
+        $dMfrom = max(0, $mfrom - ($same ? (int)$old['prev_mfrom'] : 0));
         $lastSeen = (int)($dv['last_seen'] ?? 0);
         $lastTo = (int)($dv['last_to'] ?? 0);
         if (!$old) {
@@ -196,13 +204,15 @@ function ingest_devices(array $r, int $started, int $now): void {
                 ->execute([$lastSeen, $dRx, $dRel, $dTo, $dBc, $dv['rssi_avg'] ?? null, $dv['rssi_last'] ?? null, $dv['lqi_last'] ?? null,
                     $dv['pan'] ?? null, $started, $rx, $rel, $to, $bc, $addr]);
         }
+        $pdo->prepare('UPDATE devices SET prev_mto = ?, prev_mfrom = ? WHERE addr = ?')->execute([$mto, $mfrom, $addr]);
         if ($lastTo > 0) $pdo->prepare('UPDATE devices SET last_to = max(last_to, CAST(? AS INTEGER)) WHERE addr = ?')->execute([$lastTo, $addr]);
         if ($dRx > 0 || $dRel > 0 || $dTo > 0) {
             $rssi = $dRx > 0 ? ($dv['rssi_avg'] ?? null) : null;
-            $pdo->prepare('INSERT INTO dev_hour (addr, ts, rx, relayed, called, rssi_sum, rssi_n) VALUES (?,?,?,?,?,?,?)
+            $pdo->prepare('INSERT INTO dev_hour (addr, ts, rx, relayed, called, mto, mfrom, rssi_sum, rssi_n) VALUES (?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(addr, ts) DO UPDATE SET rx = rx + excluded.rx, relayed = relayed + excluded.relayed,
-                called = called + excluded.called, rssi_sum = rssi_sum + excluded.rssi_sum, rssi_n = rssi_n + excluded.rssi_n')
-                ->execute([$addr, $hour, $dRx, $dRel, $dTo, $rssi === null ? 0 : (float)$rssi, $rssi === null ? 0 : 1]);
+                called = called + excluded.called, mto = mto + excluded.mto, mfrom = mfrom + excluded.mfrom,
+                rssi_sum = rssi_sum + excluded.rssi_sum, rssi_n = rssi_n + excluded.rssi_n')
+                ->execute([$addr, $hour, $dRx, $dRel, $dTo, $dMto, $dMfrom, $rssi === null ? 0 : (float)$rssi, $rssi === null ? 0 : 1]);
         }
     }
     // Rol automático (si el usuario no ha elegido otro): el puente es el que habla con todos,
@@ -232,9 +242,28 @@ function cmd_name(string $t): string {
 }
 
 // ================================================================ panel
+// Prueba A/B: horas completas con relay (pares, UTC) frente a sin relay (impares).
+function ab_summary(): ?array {
+    $since = kv_get('ab_since');
+    if ($since) { $from = (int)$since; $to = time(); $running = true; }
+    elseif ($last = kv_get('ab_last')) { [$from, $to] = array_map('intval', $last); $running = false; }
+    else return null;
+    $h0 = intdiv($from + 3599, 3600) * 3600;           // primera hora completa
+    $h1 = intdiv($to, 3600) * 3600;                    // la hora en curso no cuenta
+    $hours = ['on' => 0, 'off' => 0];
+    for ($h = $h0; $h < $h1; $h += 3600) $hours[intdiv($h, 3600) % 2 ? 'off' : 'on']++;
+    $st = db()->prepare("SELECT d.addr, ((h.ts / 3600) % 2) off, sum(h.mto) mto, sum(h.mfrom) mfrom, sum(h.rx) rx
+        FROM dev_hour h JOIN devices d ON d.addr = h.addr WHERE d.role != 'bridge' AND d.name != '' AND d.hidden = 0
+        AND h.ts >= ? AND h.ts < ? GROUP BY d.addr, off");
+    $st->execute([$h0, $h1]);
+    $dev = [];
+    foreach ($st as $r) $dev[$r['addr']][(int)$r['off'] ? 'off' : 'on'] = ['mto' => (int)$r['mto'], 'mfrom' => (int)$r['mfrom'], 'rx' => (int)$r['rx']];
+    return ['running' => $running, 'from' => $from, 'to' => $to, 'hours' => $hours, 'devices' => $dev];
+}
+
 function devices_merged(): array {
     $now = time();
-    $rows = db()->query('SELECT addr, name, role, x, y, hidden, first_seen, last_seen, last_to, rx_total, relayed_total, to_total, beacons_total,
+    $rows = db()->query('SELECT addr, name, role, x, y, hidden, mute, first_seen, last_seen, last_to, rx_total, relayed_total, to_total, beacons_total,
         rssi_avg, rssi_last, lqi_last, pan FROM devices ORDER BY last_seen DESC')->fetchAll();
     // Conectividad: de las horas en que el puente llamó al aparato, en cuántas se le oyó contestar
     $st = db()->prepare('SELECT addr, sum(rx) rx, sum(relayed) relayed, sum(called) called,
@@ -249,7 +278,7 @@ function devices_merged(): array {
         $hc = (int)($day[$r['addr']]['h_called'] ?? 0);
         $r['hours_called'] = $hc;
         $r['conn_pct'] = $hc ? (int)round(100 * (int)$day[$r['addr']]['h_ok'] / $hc) : null;
-        foreach (['first_seen', 'last_seen', 'last_to', 'rx_total', 'relayed_total', 'to_total', 'beacons_total', 'hidden'] as $k) $r[$k] = (int)$r[$k];
+        foreach (['first_seen', 'last_seen', 'last_to', 'rx_total', 'relayed_total', 'to_total', 'beacons_total', 'hidden', 'mute'] as $k) $r[$k] = (int)$r[$k];
         $r['label'] = device_label($r);
     }
     return $rows;
@@ -280,6 +309,7 @@ function status(): never {
         'alerts' => db()->query('SELECT k, since, text FROM alerts WHERE active = 1 ORDER BY since')->fetchAll(),
         'today' => array_map('intval', $today->fetch()),
         'devices' => devices_merged(),
+        'ab' => ab_summary(),
         'relay_pos' => kv_get('relay_pos'),
         'plan' => plan_file() !== null,
         'plan_opacity' => kv_get('plan_opacity', 0.35),
@@ -352,6 +382,7 @@ function device_save(array $in): never {
     if (!isset(ROLES[$role])) json_out(['ok' => false, 'error' => 'Tipo no válido'], 400);
     $st = db()->prepare('UPDATE devices SET name = ?, role = ?, hidden = ? WHERE addr = ?');
     $st->execute([$name, $role, !empty($in['hidden']) ? 1 : 0, $addr]);
+    if (array_key_exists('mute', $in)) db()->prepare('UPDATE devices SET mute = ? WHERE addr = ?')->execute([!empty($in['mute']) ? 1 : 0, $addr]);
     if ($role === 'bridge') db()->prepare("UPDATE devices SET role = 'unknown' WHERE role = 'bridge' AND addr != ?")->execute([$addr]);
     if (!empty($in['forget'])) {
         db()->prepare('DELETE FROM devices WHERE addr = ?')->execute([$addr]);
