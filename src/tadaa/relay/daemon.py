@@ -27,6 +27,37 @@ __all__ = ["RelayDaemon", "RelayStats"]
 #: Tado frames up to this length are the bridge's short calls (12 bytes), not messages.
 TADO_CALL_MAX_LEN = 12
 
+# Wake-up bursts, measured on 2026-12-17: before a message, the bridge sends ~80 ms
+# of back-to-back 12-byte calls to the valve (control 0x25). Bytes 8-9 (LE) count
+# down to the message in units of 16 bit times (0.32 ms at 50 kBd): 248, 235, 223
+# ... 12, 0; the message starts ~0.8 ms after the call with 0 ends.
+#: Countdown unit, in bit times.
+COUNTDOWN_UNIT_BITS = 16
+#: Gap between the end of the last call and the start of the message.
+CALL_TO_MSG_S = 0.0008
+#: Stop our burst this long before the bridge's message starts, to hear it.
+BURST_GUARD_S = 0.001
+#: Length of the shortest message seen after a burst (0x69 frames, 43 bytes).
+MSG_MIN_LEN = 43
+#: Make the valve wake this much before our copy of the message starts.
+WAKE_MARGIN_S = 0.002
+
+
+def is_tado_call(raw: bytes) -> bool:
+    return len(raw) == TADO_CALL_MAX_LEN and raw[0] == 0x25
+
+
+class _Burst:
+    """A wake-up burst the relay is re-creating."""
+
+    def __init__(self, raw: bytes, frame: MACFrame, msg_at: float, target: str | None) -> None:
+        self.template = bytearray(raw)
+        self.frame = frame
+        self.key = (raw[1], bytes(raw[4:6]))  # sequence + destination
+        self.msg_at = msg_at                   # monotonic time the bridge's message starts
+        self.target = target
+        self.sent = 0
+
 class RelayDaemon:
     """Receive-filter-deduplicate-retransmit daemon for CC1101.
 
@@ -70,6 +101,10 @@ class RelayDaemon:
             "sync_mode": self._config.sync_mode,
         }
         self._pending: deque[tuple[float, float, bytes, MACFrame]] = deque()
+        self._burst: _Burst | None = None
+        self._last_burst: _Burst | None = None
+        #: Measured time a transmission takes beyond its air time (SPI, calibration).
+        self._tx_extra = 0.001
         self._running = False
         self._last_reinit = time.monotonic()
 
@@ -143,6 +178,10 @@ class RelayDaemon:
             elif src not in s.help_addrs and dst not in s.help_addrs:
                 st.inc("skipped_other")
                 return "other"
+        regen = s.regen_bursts and self._config.sync_mode == 3 and is_tado_call(raw)
+        if regen and self._burst is not None and self._burst.key == (raw[1], bytes(raw[4:6])):
+            st.inc("burst_calls_merged")
+            return "burst"
         if frame.frame_type == FrameType.ACK and not s.relay_acks:
             st.inc("skipped_ack")
             return "ack"
@@ -163,12 +202,84 @@ class RelayDaemon:
                 return "duty"
 
         now = time.monotonic()
-        due = now + random.uniform(self.JITTER_MIN_S, self.JITTER_MAX_S)
+        if regen:
+            self._start_burst(raw, frame, now)
+            return "queued"
+        # The message that follows a re-created burst goes out after the shortest
+        # delay, so it arrives when our countdown told the valve to listen.
+        lb = self._last_burst
+        if (lb is not None and lb.target is not None and addr_str(frame.dest_addr) == lb.target
+                and 0 <= now - lb.msg_at < 0.05):
+            due = now + self.JITTER_MIN_S
+        else:
+            due = now + random.uniform(self.JITTER_MIN_S, self.JITTER_MAX_S)
         self._pending.append((due, now, raw, frame))
         return "queued"
 
+    # ------------------------------------------------------------------
+    # Wake-up bursts
+    # ------------------------------------------------------------------
+    # Echoing each call 5-10 ms late, as for other frames, did three things wrong:
+    # the countdown pointed 5-10 ms too early, the half-duplex radio missed every
+    # other call (so the copy had holes where a valve could sniff and hear nothing),
+    # and a late call could be on the air just when the bridge sent the message,
+    # so the relay missed the very message the valve was woken for. Instead, the
+    # first call heard starts our own burst: back-to-back calls with the countdown
+    # recomputed for each one, aimed at our copy of the message, ending just before
+    # the bridge's message so the relay is listening for it.
+
+    def _unit_s(self) -> float:
+        return COUNTDOWN_UNIT_BITS / self._config.data_rate_baud
+
+    def _start_burst(self, raw: bytes, frame: MACFrame, rx_at: float) -> None:
+        count = int.from_bytes(raw[8:10], "little")
+        msg_at = rx_at + count * self._unit_s() + CALL_TO_MSG_S
+        self._burst = _Burst(raw, frame, msg_at, addr_str(frame.dest_addr))
+        self.stats.inc("bursts")
+
+    def _send_burst(self) -> bool:
+        b = self._burst
+        baud = self._config.data_rate_baud
+        air = radio.airtime_s(len(b.template), baud)
+        now = time.monotonic()
+        tx_end = now + air + self._tx_extra
+        if tx_end + BURST_GUARD_S > b.msg_at:
+            self._last_burst, self._burst = b, None
+            if b.sent == 0:
+                self.stats.inc("skipped_late_call")
+            return True
+        s = self.settings
+        if not s.duty_unlimited:
+            limit = s.duty_limit_pct / 100 * DUTY_WINDOW_S * s.calls_share_pct / 100
+            if self.stats.airtime_last_hour() + air > limit:
+                self.stats.inc("skipped_duty_calls")
+                self._last_burst, self._burst = b, None
+                return True
+        # Our copy of the message leaves JITTER_MIN after the bridge's ends.
+        copy_at = b.msg_at + radio.airtime_s(MSG_MIN_LEN, baud) + self.JITTER_MIN_S
+        count = round((copy_at - WAKE_MARGIN_S - tx_end) / self._unit_s())
+        b.template[8:10] = max(0, min(0xFFFF, count)).to_bytes(2, "little")
+        try:
+            radio.transmit(self._driver, bytes(b.template), baud=baud)
+        except RuntimeError as exc:
+            self.stats.inc("tx_errors")
+            self.stats.error(f"TX: {exc}")
+            self._last_burst, self._burst = b, None
+            return True
+        extra = time.monotonic() - now - air
+        self._tx_extra = min(0.005, max(0.0, 0.8 * self._tx_extra + 0.2 * extra))
+        b.sent += 1
+        self.stats.add_airtime(air)
+        self.stats.inc("relayed")
+        self.stats.inc("burst_frames")
+        self.stats.last_relay_at = time.time()
+        self.stats.mark_relayed(b.frame)
+        return True
+
     def _send_due(self) -> bool:
         """Transmit the first queued frame if it is due and the channel is free."""
+        if self._burst is not None:
+            return self._send_burst()
         if not self._pending:
             return False
         due, queued_at, raw, frame = self._pending[0]
@@ -210,6 +321,7 @@ class RelayDaemon:
                 f"No CC1101 answers on SPI ({self.stats.chip}). Check the board and that SPI is enabled.")
         radio.configure(self._driver, self._config)
         self._pending.clear()
+        self._burst = None
         self.stats.radio_state = radio.state_name(self._driver.get_marcstate())
         log.info("Radio configured: %s @ %.3f MHz (%s)", self._config.name,
                  self._config.frequency_hz / 1e6, self.stats.chip)

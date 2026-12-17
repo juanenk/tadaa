@@ -347,3 +347,58 @@ def test_help_only_selected_devices(env):
     assert d.process_packet(to_other, -80.0, crc_ok=True) == "other"
     assert d.process_packet(broadcast, -80.0, crc_ok=True) == "queued"
     assert d.process_packet(reply, -80.0, crc_ok=True) == "queued"
+
+
+def _call(count, seq=0x64, dst="3924"):
+    return bytes.fromhex(f"25{seq:02x}cdab{dst}820e") + count.to_bytes(2, "little") + b"\x80\x3f"
+
+
+def test_wake_up_burst_is_recreated_with_fresh_countdowns(env):
+    """One call starts our own burst; every copy points at our copy of the message."""
+    clock, sim, drv = env
+    d = _tado_daemon(drv, help_addrs=["3924"])
+    unit = 16 / 50_000
+    t0 = clock.monotonic()
+    assert d.process_packet(_call(248), -80.0, crc_ok=True) == "queued"
+    msg_at = t0 + 248 * unit + daemon_mod.CALL_TO_MSG_S
+    # more calls of the same burst are not echoed one by one
+    assert d.process_packet(_call(235), -80.0, crc_ok=True) == "burst"
+    run_until(clock, d._send_due, lambda: d._burst is None, limit_s=0.2)
+    counts = [int.from_bytes(f[8:10], "little") for f in sim.sent]
+    assert len(counts) >= 10, counts                      # back-to-back, no holes
+    assert counts == sorted(counts, reverse=True) and len(set(counts)) == len(counts)
+    assert all(f[:8] == _call(0)[:8] for f in sim.sent)  # same call, only the count changes
+    assert clock.monotonic() <= msg_at                    # listening again for the message
+    # the last copy (it ended just now) wakes the valve just before our copy of the message
+    copy_at = msg_at + radio.airtime_s(43, 50_000) + d.JITTER_MIN_S
+    wake = clock.monotonic() + counts[-1] * unit
+    assert copy_at - daemon_mod.WAKE_MARGIN_S - 0.002 < wake < copy_at
+    assert d.stats.counters["bursts"] == 1 and d.stats.counters["burst_frames"] == len(counts)
+
+
+def test_message_after_a_burst_goes_out_without_extra_delay(env, monkeypatch):
+    clock, sim, drv = env
+    monkeypatch.setattr(daemon_mod.random, "uniform", lambda a, b: b)
+    d = _tado_daemon(drv, help_addrs=["3924"])
+    d.process_packet(_call(24), -80.0, crc_ok=True)
+    run_until(clock, d._send_due, lambda: d._burst is None, limit_s=0.05)
+    clock.sleep(0.010)
+    msg = bytes.fromhex("69ec632439853107c51b00eba9713107c51b00") + bytes(24)
+    assert d.process_packet(msg, -80.0, crc_ok=True) == "queued"
+    assert d._pending[-1][0] - d._pending[-1][1] == pytest.approx(d.JITTER_MIN_S)
+
+
+def test_late_call_is_not_echoed_over_the_message(env):
+    clock, sim, drv = env
+    d = _tado_daemon(drv)
+    d.process_packet(_call(0), -80.0, crc_ok=True)
+    run_until(clock, d._send_due, lambda: d._burst is None, limit_s=0.05)
+    assert sim.sent == [] and d.stats.counters["skipped_late_call"] == 1
+
+
+def test_bursts_can_be_echoed_as_before(env):
+    clock, sim, drv = env
+    d = _tado_daemon(drv, regen_bursts=False)
+    assert d.process_packet(_call(248), -80.0, crc_ok=True) == "queued"
+    run_until(clock, d._send_due, lambda: bool(sim.sent))
+    assert sim.sent == [_call(248)]

@@ -166,6 +166,7 @@ page_head('Panel', csrf_token()); ?>
       <label>Reiniciar la radio si no oye nada en (min)<input type="number" id="s_reinit" min="1" max="1440" step="1"></label>
       <label class="inline"><input type="checkbox" id="s_acks"> Reenviar también los ACK</label>
       <div><b>Reenvío:</b> <span id="s_help" class="mut"></span></div>
+      <label class="inline"><input type="checkbox" id="s_regen"> Rehacer las ráfagas de despertar con la cuenta atrás corregida (si no, se reenvían tal cual)</label>
       <label class="inline"><input type="checkbox" id="s_bcast"> Con aparatos marcados, reenviar también los avisos generales del puente (ráfagas de despertar)</label>
     </div>
     <button class="btn sec" id="s_save">Aplicar</button> <span id="s_msg" class="mut"></span>

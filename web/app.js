@@ -477,6 +477,7 @@ function renderNow() {
     $('s_reinit').value = Math.round(st.no_rx_reinit_s / 60);
     $('s_acks').checked = !!st.relay_acks;
     $('s_bcast').checked = st.help_broadcasts !== false;
+    $('s_regen').checked = st.regen_bursts !== false;
     const hl = st.help_addrs || [];
     $('s_help').textContent = hl.length ? 'Solo para: ' + hl.map(a => (S.devices.find(x => x.addr === a)?.label) || a.toUpperCase()).join(', ')
       : 'A todos los aparatos. Para ayudar solo a algunos, márcalos con ★ en su ficha del mapa.';
@@ -533,6 +534,7 @@ $('s_save').onclick = async () => {
     no_rx_reinit_s: Math.round(parseFloat($('s_reinit').value) * 60),
     relay_acks: $('s_acks').checked,
     help_broadcasts: $('s_bcast').checked,
+    regen_bursts: $('s_regen').checked,
   };
   const id = await sendCmd('settings', args);
   $('s_msg').textContent = id ? 'Enviado: se aplica en menos de 30 s.' : '';
