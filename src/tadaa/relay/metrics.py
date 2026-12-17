@@ -33,6 +33,10 @@ COUNTER_NAMES = (
     "skipped_other",
     "skipped_ack",
     "skipped_stale",   # queued too long waiting for a free channel
+    "skipped_late_call",  # wake-up call heard too late to re-create its burst
+    "bursts",          # wake-up bursts re-created
+    "burst_frames",    # calls sent in those bursts (also counted in relayed)
+    "burst_calls_merged",  # calls of a burst already being re-created
     "tx_errors",
     "recoveries",      # radio found outside RX and put back
     "reinits",         # radio fully re-initialised (silence watchdog)
