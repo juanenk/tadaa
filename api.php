@@ -172,8 +172,10 @@ function ingest_devices(array $r, int $started, int $now): void {
         $dBc = max(0, $bc - ($same ? (int)$old['prev_beacons'] : 0));
         $lastSeen = (int)($dv['last_seen'] ?? 0);
         if (!$old) {
-            // Solo se guarda un dispositivo nuevo si se le ha oído emitir (no solo mencionado como destino).
-            if ($rx === 0) continue;
+            // Con la configuración de Tado solo cuentan paquetes con suma válida, así que también
+            // se guardan los destinos (las válvulas a las que llama el puente) aunque no se les oiga.
+            $tado = ($r['radio_config']['name'] ?? '') === 'tado_gfsk_50k';
+            if ($rx === 0 && !($tado && $to > 0)) continue;
             $pdo->prepare('INSERT INTO devices (addr, first_seen, last_seen, rx_total, relayed_total, to_total, beacons_total,
                 rssi_avg, rssi_last, lqi_last, pan, prev_started, prev_rx, prev_relayed, prev_to, prev_beacons)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
