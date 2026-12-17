@@ -128,7 +128,9 @@ SCAN_CONFIGS: list[RadioConfig] = [
         modulation=MOD_GFSK,
         deviation_hz=25_000,
         sync_word=SYNC_WORD_DEFAULT,
-        bandwidth_khz=200.0,
+        # tadaa-escucha --afinar: 162 kHz gave 98-99 % valid frames (203 kHz: ~55 %,
+        # 270/325 kHz: ~90-95 %); deviation 19-40 kHz made little difference.
+        bandwidth_khz=162.0,
         sync_mode=3,
     ),
     # Upstream's guess; never produced a valid checksum here.
