@@ -305,6 +305,7 @@ def relay(argv: list[str] | None = None) -> None:
             deviation_hz=base.deviation_hz,
             sync_word=base.sync_word,
             bandwidth_khz=base.bandwidth_khz,
+            sync_mode=base.sync_mode,
         )
 
     settings = RelaySettings.load(args.settings)

@@ -64,6 +64,7 @@ class RelayDaemon:
             "frequency_hz": self._config.frequency_hz,
             "data_rate_baud": self._config.data_rate_baud,
             "sync_word": f"0x{self._config.sync_word:04X}",
+            "sync_mode": self._config.sync_mode,
         }
         self._pending: deque[tuple[float, float, bytes, MACFrame]] = deque()
         self._running = False

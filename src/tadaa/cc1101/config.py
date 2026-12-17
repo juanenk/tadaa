@@ -28,6 +28,8 @@ class RadioConfig:
     deviation_hz: int
     sync_word: int
     bandwidth_khz: float
+    #: MDMCFG2 SYNC_MODE: 2 = 16/16 sync bits, 3 = 30/32 (sync word sent twice)
+    sync_mode: int = 2
 
     # ------------------------------------------------------------------
     # Register calculation helpers
@@ -117,14 +119,17 @@ SCAN_CONFIGS: list[RadioConfig] = [
     # Measured with tadaa-escucha on a real V3+ installation (2026-12-17): only
     # this combination gave frames with a valid chip CRC (868.35 and 868.40 MHz
     # both did; 868.30 MHz none). The default relay config.
+    # Captures show 4 preamble bytes and the sync word sent twice (D391 D391),
+    # i.e. 30/32 sync mode; the demodulator puts the carrier ~10 kHz above 868.375.
     RadioConfig(
         name="tado_gfsk_50k",
-        frequency_hz=868_375_000,
+        frequency_hz=868_385_000,
         data_rate_baud=50_000,
         modulation=MOD_GFSK,
         deviation_hz=25_000,
         sync_word=SYNC_WORD_DEFAULT,
         bandwidth_khz=200.0,
+        sync_mode=3,
     ),
     # Upstream's guess; never produced a valid checksum here.
     # Primary Tado channel — GFSK 38.4 kBaud at 868.3 MHz

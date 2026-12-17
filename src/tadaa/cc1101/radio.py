@@ -105,8 +105,8 @@ def configure(driver, cfg: RadioConfig, *, pa: int = PA_868_10DBM, reset: bool =
     drate_m, drate_e = cfg.calc_data_rate_regs()
     w(ConfigReg.MDMCFG4, (cfg.calc_bandwidth_reg() << 4) | (drate_e & 0x0F))
     w(ConfigReg.MDMCFG3, drate_m)
-    # Modulation bits + 16/16 sync word qualifier (what the original found to work).
-    w(ConfigReg.MDMCFG2, cfg.modulation | 0x02)
+    # Modulation bits + sync word qualifier (Tado: 30/32, the sync word sent twice).
+    w(ConfigReg.MDMCFG2, cfg.modulation | (cfg.sync_mode & 0x07))
     w(ConfigReg.MDMCFG1, 0x22)  # 4 preamble bytes, CHANSPC_E=2
     w(ConfigReg.MDMCFG0, 0xF8)
     dev_m, dev_e = cfg.calc_deviation_regs()
@@ -229,7 +229,7 @@ def read_packet(driver, *, timeout_s: float = 0.06, max_len: int = MAX_FRAME_LEN
 
 def airtime_s(frame_len: int, baud: int, preamble_bytes: int = 4) -> float:
     """On-air time of one transmitted frame: preamble + sync + length + payload + chip CRC."""
-    return (preamble_bytes + 2 + 1 + frame_len + 2) * 8 / baud
+    return (preamble_bytes + 4 + 1 + frame_len + 2) * 8 / baud  # sync counted twice (30/32 mode)
 
 
 def transmit(driver, raw: bytes, *, baud: int, poll_s: float = 0.0005) -> None:
