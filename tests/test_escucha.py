@@ -42,3 +42,5 @@ def test_hold_points_at_the_busy_frequency(monkeypatch):
     sweeps, h = esc.hold(FakeDriver(), 868_100_000, 868_500_000, 100_000, 1.0)
     best = max(h, key=lambda r: r["peak"])
     assert sweeps >= 1 and best["mhz"] == 868.3
+
+

@@ -448,7 +448,36 @@ def escucha(argv: list[str] | None = None) -> None:
     parser.add_argument("--minutos", type=float, default=10.0, help="Total time (default 10): half watching, half sweeping")
     parser.add_argument("-f", "--frequency", type=int, default=868_300_000, metavar="HZ")
     parser.add_argument("-o", "--output", default="/var/lib/tadaa/escucha.json", metavar="FILE")
+    parser.add_argument("--probar", action="store_true",
+                        help="Instead of listening for energy, try frequency/rate/sync combinations around "
+                             "868.4 MHz and count frames with a valid checksum")
+    parser.add_argument("--segundos", type=float, default=15.0, help="Seconds per combination with --probar")
     args = parser.parse_args(argv)
+
+    if args.probar:
+        import json
+        from pathlib import Path
+        from tadaa.cc1101.driver import CC1101Driver
+        from tadaa.sniffer import escucha as esc
+        freqs = [868_350_000, 868_400_000, 868_450_000, 868_300_000]
+        rates = [(38_400, 20_000), (50_000, 25_000), (9_600, 5_000)]
+        syncs = [0x91D3, 0xD391]
+        started = time.time()
+        with CC1101Driver() as driver:
+            res = esc.probar(driver, freqs, rates, syncs, args.segundos)
+        best = sorted(res, key=lambda r: (r["valid"], r["pkts"]), reverse=True)[:5]
+        print("Mejores:")
+        for r in best:
+            print(f"  {r['mhz']} MHz {r['baud']} bd sync {r['sync']}: {r['valid']} validos de {r['pkts']}")
+        prev = {}
+        try:
+            prev = json.loads(Path(args.output).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        prev["probar"] = {"time": int(started), "seconds_each": args.segundos, "results": res}
+        Path(args.output).write_text(json.dumps(prev), encoding="utf-8")
+        print(f"Resultado guardado en {args.output}")
+        return
 
     import json
     from pathlib import Path

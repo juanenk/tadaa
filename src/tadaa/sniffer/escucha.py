@@ -102,3 +102,44 @@ def watch(driver, freq_hz: int, seconds: float, margin_db: float = 12.0):
             last_check = now
     return {"mhz": round(freq_hz / 1e6, 3), "floor": round(floor, 1), "threshold": round(thr, 1),
             "reads_per_s": round(reads / seconds), "bursts": bursts}
+
+
+def probar(driver, freqs, rates, syncs, seconds_each: float, bandwidth_khz: float = 200.0):
+    """Try radio settings and count frames whose checksum is valid.
+
+    A valid chip CRC (CRC_OK) or 802.15.4 FCS cannot come from noise, so the
+    combination that yields them is the one Tado really uses.
+    """
+    from tadaa.packets.fcs import crc_kind
+
+    results = []
+    for f in freqs:
+        for baud, dev in rates:
+            for sync in syncs:
+                cfg = RadioConfig(name="probar", frequency_hz=f, data_rate_baud=baud,
+                                  modulation=MOD_GFSK, deviation_hz=dev, sync_word=sync,
+                                  bandwidth_khz=bandwidth_khz)
+                radio.configure(driver, cfg)
+                n = good = 0
+                kinds: dict[str, int] = {}
+                samples = []
+                deadline = time.monotonic() + seconds_each
+                while time.monotonic() < deadline:
+                    try:
+                        pkt = radio.read_packet(driver)
+                    except radio.RxError:
+                        continue
+                    if pkt is None:
+                        time.sleep(0.0005)
+                        continue
+                    n += 1
+                    kind = "chip" if pkt.crc_ok else crc_kind(pkt.raw)
+                    if kind:
+                        good += 1
+                        kinds[kind] = kinds.get(kind, 0) + 1
+                        if len(samples) < 4:
+                            samples.append({"rssi": round(pkt.rssi_dbm, 1), "hex": pkt.raw[:48].hex()})
+                results.append({"mhz": round(f / 1e6, 4), "baud": baud, "dev": dev, "sync": f"{sync:04X}",
+                                "pkts": n, "valid": good, "kinds": kinds, "samples": samples})
+                print(f"  {f / 1e6:.4f} MHz {baud:>6} bd sync {sync:04X}: {n:>4} paquetes, {good:>3} validos", flush=True)
+    return results

@@ -4,12 +4,14 @@
 # El resultado llega al panel en el siguiente envío del agente.
 #   sudo bash /opt/tadaa/deploy/escucha.sh [MINUTOS]
 set -eu
+# Con "probar" en vez de minutos: prueba frecuencias/velocidades/sincronización (unos 6 min).
 MIN=${1:-10}
+if [ "$MIN" = probar ]; then ARGS="--probar"; MSG="Probando combinaciones (unos 6 minutos)"; else ARGS="--minutos $MIN"; MSG="Escuchando $MIN minutos"; fi
 [ "$(id -u)" -eq 0 ] || { echo "Ejecútalo con sudo." >&2; exit 1; }
 systemctl reset-failed tadaa-escucha 2>/dev/null || true
 systemd-run --unit=tadaa-escucha --description="tadaa: escucha de radio" --no-block \
   -p StandardOutput=journal /bin/sh -c "systemctl stop tadaa-relay; \
-    runuser -u tadaa -- /opt/tadaa/venv/bin/tadaa-escucha --minutos $MIN; \
+    runuser -u tadaa -- /opt/tadaa/venv/bin/tadaa-escucha $ARGS; \
     systemctl start tadaa-relay"
-echo "Escuchando $MIN minutos (el relay vuelve solo al terminar)."
+echo "$MSG (el relay vuelve solo al terminar)."
 echo "Progreso:  journalctl -u tadaa-escucha -f"
