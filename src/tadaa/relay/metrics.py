@@ -127,7 +127,7 @@ class RelayStats:
         """Every received frame, parseable or not: checksum kind + a short history for diagnosis."""
         with self._lock:
             self.crc_kinds[kind or "none"] += 1
-            self._recent.append((round(time.time(), 1), round(rssi_dbm, 1), kind, len(raw), freq_off_hz,
+            self._recent.append((round(time.time(), 4), round(rssi_dbm, 1), kind, len(raw), freq_off_hz,
                                  raw[:RECENT_MAX_BYTES].hex()))
             if kind and rssi_dbm > -100:
                 self._foff.append(freq_off_hz)
