@@ -1,0 +1,18 @@
+# Relay Tado - web
+Options -Indexes
+DirectoryIndex index.php
+AddType application/manifest+json .webmanifest
+# Forzar HTTPS (comentar si se prueba sin certificado)
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteCond %{HTTPS} !=on
+  RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+  RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)
+  RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+</IfModule>
+<FilesMatch "^(lib|cron)\.php$">
+  Require all denied
+</FilesMatch>
+<FilesMatch "\.(md|sqlite|sqlite-wal|sqlite-shm)$">
+  Require all denied
+</FilesMatch>
