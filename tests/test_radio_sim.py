@@ -334,3 +334,16 @@ def test_duty_unlimited_setting(env):
     d = _tado_daemon(drv, duty_unlimited=True)
     d.stats.add_airtime(3600)  # far over any limit
     assert d.process_packet(bytes.fromhex("25e5cdab3930820ef800803f"), -80.0, crc_ok=True) == "queued"
+
+
+def test_help_only_selected_devices(env):
+    clock, sim, drv = env
+    d = _tado_daemon(drv, help_addrs=["3924"])
+    to_helped = bytes.fromhex("25e5cdab3924820ef800803f")
+    to_other = bytes.fromhex("25e6cdab3930820ef800803f")
+    broadcast = bytes.fromhex("25e7cdabffff820ef800803f")
+    reply = bytes.fromhex("42eeafeba9713107c51b002439853107c51b00040daca2350c803f")  # 3924 -> a9eb
+    assert d.process_packet(to_helped, -80.0, crc_ok=True) == "queued"
+    assert d.process_packet(to_other, -80.0, crc_ok=True) == "other"
+    assert d.process_packet(broadcast, -80.0, crc_ok=True) == "queued"
+    assert d.process_packet(reply, -80.0, crc_ok=True) == "queued"

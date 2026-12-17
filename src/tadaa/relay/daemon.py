@@ -15,7 +15,7 @@ from tadaa.packets.fcs import crc_kind
 from tadaa.packets.tado import parse_tado
 from tadaa.packets.ieee802154 import FrameType, MACFrame, parse_mac_frame
 from tadaa.relay.dedup import DeduplicationBuffer
-from tadaa.relay.metrics import DUTY_WINDOW_S, RelayStats
+from tadaa.relay.metrics import DUTY_WINDOW_S, RelayStats, addr_str
 from tadaa.relay.settings import RelaySettings
 from tadaa.relay import systemd
 
@@ -134,6 +134,15 @@ class RelayDaemon:
             if pan is None or f"{pan:04x}" not in s.pan_ids:
                 st.inc("skipped_pan")
                 return "pan"
+        if s.help_addrs:
+            src, dst = addr_str(frame.src_addr), addr_str(frame.dest_addr)
+            if src is None and dst is None:
+                pass  # layout we cannot read: relay it rather than risk losing it
+            elif dst == "ffff" and s.help_broadcasts:
+                pass
+            elif src not in s.help_addrs and dst not in s.help_addrs:
+                st.inc("skipped_other")
+                return "other"
         if frame.frame_type == FrameType.ACK and not s.relay_acks:
             st.inc("skipped_ack")
             return "ack"

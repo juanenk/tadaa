@@ -165,6 +165,8 @@ page_head('Panel', csrf_token()); ?>
       <label>Comprobación de errores (FCS) <select id="s_fcs"><option value="auto">Automática</option><option value="on">Siempre</option><option value="off">Nunca</option></select></label>
       <label>Reiniciar la radio si no oye nada en (min)<input type="number" id="s_reinit" min="1" max="1440" step="1"></label>
       <label class="inline"><input type="checkbox" id="s_acks"> Reenviar también los ACK</label>
+      <div><b>Reenvío:</b> <span id="s_help" class="mut"></span></div>
+      <label class="inline"><input type="checkbox" id="s_bcast"> Con aparatos marcados, reenviar también los avisos generales del puente (ráfagas de despertar)</label>
     </div>
     <button class="btn sec" id="s_save">Aplicar</button> <span id="s_msg" class="mut"></span>
   </div>

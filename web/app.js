@@ -46,6 +46,9 @@ function devStatus(d, now) {
   }
   return statusOf(d.last_seen, now);
 }
+// Aparatos a los que ayuda el relay (vacío = a todos)
+const helpList = () => S.d?.relay?.settings?.help_addrs || [];
+const helped = d => d.role !== 'bridge' && helpList().includes(d.addr);
 const connTxt = d => d.conn_pct == null ? '' : `contesta ${d.conn_pct} % de las horas`;
 const rssiTxt = r => r == null ? '-' : nf(r) + ' dBm';
 const rssiQ = r => r == null ? '' : r > -70 ? 'excelente' : r > -82 ? 'buena' : r > -92 ? 'justa' : 'débil';
@@ -199,7 +202,7 @@ function renderMap() {
     const st = devStatus(d, now);
     const sub = d.role === 'bridge' ? (d.rssi_avg != null ? nf(d.rssi_avg) + ' dBm · ' : '') + ago(d.last_seen, now)
       : st.t + (d.conn_pct != null ? ' · ' + d.conn_pct + ' %' : '') + (d.rssi_avg != null ? ' · ' + nf(d.rssi_avg) + ' dBm' : '');
-    node(d.addr, pos[d.addr], d.role === 'bridge' ? 34 : 28, st.c, d.role, d.label, sub, svg);
+    node(d.addr, pos[d.addr], d.role === 'bridge' ? 34 : 28, st.c, d.role, (helped(d) ? '★ ' : '') + d.label, sub, svg);
   });
   const wrap = svg.parentElement;
   if (!wrap.dataset.centered && wrap.scrollWidth > wrap.clientWidth) {
@@ -323,6 +326,8 @@ async function renderDevPanel(loadChart) {
       <button class="btn" id="dsave">Guardar</button>
     </div>
     <label class="inline"><input type="checkbox" id="dh" ${d.hidden ? 'checked' : ''}> Ocultar del mapa (por ejemplo, si es de un vecino)</label>
+    ${d.role === 'bridge' ? '' : `<label class="inline"><input type="checkbox" id="dhelp" ${helped(d) ? 'checked' : ''}> ★ Ayudar a este aparato
+      <span class="mut">(si marcas alguno, el relay solo reenvía lo que va a ellos o viene de ellos; ${helpList().length ? 'ahora: ' + helpList().length + ' marcado(s)' : 'ahora ayuda a todos'})</span></label>`}
     <div class="grid" style="margin-top:12px">
       <table class="kv">
         <tr><td>Oído por última vez</td><td>${esc(ago(d.last_seen, now))}</td></tr>
@@ -346,6 +351,12 @@ async function renderDevPanel(loadChart) {
   $('dsave').onclick = async () => {
     const r = await api('device_save', {addr: d.addr, name: $('dn').value, role: $('dr').value, hidden: $('dh').checked});
     if (r.ok) { await refresh(); renderDevPanel(true); }
+  };
+  if ($('dhelp')) $('dhelp').onchange = async () => {
+    const set = new Set(helpList());
+    $('dhelp').checked ? set.add(d.addr) : set.delete(d.addr);
+    const id = await sendCmd('settings', {help_addrs: [...set]});
+    if (id) $('dhelp').parentElement.querySelector('.mut').textContent = '(enviado; se aplica en menos de 30 s)';
   };
   $('dforget').onclick = async () => {
     if (!confirm('¿Olvidar ' + d.label + '? Se borra su historial. Si vuelve a oírse, aparecerá como nuevo.')) return;
@@ -454,6 +465,10 @@ function renderNow() {
     $('s_fcs').value = st.fcs_mode;
     $('s_reinit').value = Math.round(st.no_rx_reinit_s / 60);
     $('s_acks').checked = !!st.relay_acks;
+    $('s_bcast').checked = st.help_broadcasts !== false;
+    const hl = st.help_addrs || [];
+    $('s_help').textContent = hl.length ? 'Solo para: ' + hl.map(a => (S.devices.find(x => x.addr === a)?.label) || a.toUpperCase()).join(', ')
+      : 'A todos los aparatos. Para ayudar solo a algunos, márcalos con ★ en su ficha del mapa.';
     const pans = Object.keys(r.pans || {});
     (st.pan_ids || []).forEach(p => { if (!pans.includes(p)) pans.push(p); });
     $('s_pan').innerHTML = '<option value="">Todas</option>' + pans.map(p => `<option value="${esc(p)}">${esc(p.toUpperCase())}${r.pans[p] ? ' (' + nf(r.pans[p]) + ' tramas)' : ''}</option>`).join('');
@@ -506,6 +521,7 @@ $('s_save').onclick = async () => {
     fcs_mode: $('s_fcs').value,
     no_rx_reinit_s: Math.round(parseFloat($('s_reinit').value) * 60),
     relay_acks: $('s_acks').checked,
+    help_broadcasts: $('s_bcast').checked,
   };
   const id = await sendCmd('settings', args);
   $('s_msg').textContent = id ? 'Enviado: se aplica en menos de 30 s.' : '';

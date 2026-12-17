@@ -36,6 +36,11 @@ class RelaySettings:
     rssi_skip_dbm: float | None = None
     #: Only relay frames of these PAN IDs (hex, e.g. "1a2b"). Empty = all.
     pan_ids: list[str] = field(default_factory=list)
+    #: Only relay frames to or from these devices (short addresses, e.g. "3924").
+    #: Empty = relay everything.
+    help_addrs: list[str] = field(default_factory=list)
+    #: With help_addrs: also relay the bridge's broadcasts (wake-up bursts).
+    help_broadcasts: bool = True
     #: on: relay only frames with a valid checksum (chip CRC or 802.15.4 FCS).
     #: auto: require it once the traffic shows it carries one. off: relay all.
     fcs_mode: str = "on"
@@ -56,7 +61,7 @@ class RelaySettings:
         """Validate and apply *changes*; raise ValueError on bad input."""
         clean: dict = {}
         for k, v in changes.items():
-            if k in ("paused", "relay_acks", "duty_unlimited"):
+            if k in ("paused", "relay_acks", "duty_unlimited", "help_broadcasts"):
                 if not isinstance(v, bool):
                     raise ValueError(f"{k} must be true/false")
                 clean[k] = v
@@ -84,6 +89,13 @@ class RelaySettings:
                 ids = [str(x).lower().removeprefix("0x") for x in v]
                 if not all(re.fullmatch(r"[0-9a-f]{4}", x) for x in ids):
                     raise ValueError("pan_ids must be 4 hex digits each")
+                clean[k] = ids
+            elif k == "help_addrs":
+                if not isinstance(v, list) or len(v) > 16:
+                    raise ValueError("help_addrs must be a list (max 16)")
+                ids = sorted({str(x).lower() for x in v})
+                if not all(re.fullmatch(r"[0-9a-f]{4}", x) for x in ids):
+                    raise ValueError("help_addrs must be 4 hex digits each")
                 clean[k] = ids
             elif k == "fcs_mode":
                 if v not in FCS_MODES:
