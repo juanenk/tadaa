@@ -19,6 +19,7 @@ const MAX_BODY = 262144;
 const BUCKET_S = 300;         // historial en tramos de 5 minutos
 const KEEP_DAYS = 400;
 const COMMANDS = ['ping', 'restart_relay', 'restart_agent', 'reboot', 'settings', 'logs', 'update'];
+const EX_KEYS = ['dn_msgs', 'dn_tx', 'dn_ok', 'up_msgs', 'up_tx', 'up_ok'];
 const ROLES = ['bridge' => 'Puente Tado', 'valve' => 'Válvula', 'thermostat' => 'Termostato', 'sensor' => 'Sensor', 'other' => 'Otro', 'unknown' => 'Sin identificar'];
 const ALERT_DEFAULTS = ['offline_min' => 5, 'no_rx_min' => 30, 'device_missing_h' => 3, 'temp_c' => 75, 'disk_pct' => 90];
 
@@ -87,6 +88,11 @@ function db(): PDO {
     $add = ['devices' => ['last_to' => 'INTEGER NOT NULL DEFAULT 0', 'mute' => 'INTEGER NOT NULL DEFAULT 0',
             'prev_mto' => 'INTEGER NOT NULL DEFAULT 0', 'prev_mfrom' => 'INTEGER NOT NULL DEFAULT 0'],
         'dev_hour' => ['called' => 'INTEGER NOT NULL DEFAULT 0', 'mto' => 'INTEGER NOT NULL DEFAULT 0', 'mfrom' => 'INTEGER NOT NULL DEFAULT 0']];
+    // Conversaciones (mensaje + acuse) por aparato: bajada (del puente) y subida (al puente)
+    foreach (EX_KEYS as $k) { $add['devices']["prev_$k"] = 'INTEGER NOT NULL DEFAULT 0'; $add['dev_hour'][$k] = 'INTEGER NOT NULL DEFAULT 0'; }
+    $add['devices']['ack_q'] = 'REAL';
+    $add['dev_hour']['q_sum'] = 'REAL NOT NULL DEFAULT 0';
+    $add['dev_hour']['q_n'] = 'INTEGER NOT NULL DEFAULT 0';
     foreach ($add as $t => $cols) {
         $have = array_column($pdo->query("PRAGMA table_info($t)")->fetchAll(), 'name');
         foreach ($cols as $c => $def) if (!in_array($c, $have, true)) $pdo->exec("ALTER TABLE $t ADD COLUMN $c $def");

@@ -423,3 +423,38 @@ def test_messages_are_counted_apart_from_calls(env):
     d.process_packet(bytes.fromhex("42eeafeba9713107c51b002439853107c51b00040daca2350c803f"), -80.0, crc_ok=True)
     v = d.stats.devices["3924"]
     assert (v.to_rx, v.msg_to, v.msg_from) == (2, 1, 1)
+
+
+def _long(ctl, seq, dst, src, payload):
+    """A long Tado frame; addresses as short hex, sent as 8-byte little-endian."""
+    lo = lambda a: bytes.fromhex(a)[::-1] + bytes.fromhex("713107c51b00")  # noqa: E731
+    return bytes([ctl, 0xEC if ctl == 0x69 else 0xEE, seq]) + lo(dst) + lo(src) + payload
+
+
+def _ack(seq, dst, src, q=0xB0):
+    return _long(0x42, seq, dst, src, bytes([0x04, 0x0D, q, 0x00, 0x35, 0x0C, 0x80, 0x3F, 0, 0]))
+
+
+def test_exchanges_count_repeats_and_replies(env):
+    clock, sim, drv = env
+    d = _tado_daemon(drv, paused=True)
+    msg = lambda seq, dst, src: _long(0x69, seq, dst, src, bytes(21))  # noqa: E731
+    # other valves, so a9eb is clearly the bridge
+    for v in ("fc83", "3930"):
+        d.process_packet(msg(1, v, "a9eb"), -80.0, crc_ok=True)
+        d.process_packet(_ack(1, "a9eb", v), -80.0, crc_ok=True)
+    # 3924: first message answered at once; second one repeated twice and never answered
+    d.process_packet(msg(5, "3924", "a9eb"), -80.0, crc_ok=True)
+    d.process_packet(_ack(5, "a9eb", "3924", q=0xC3), -80.0, crc_ok=True)
+    d.process_packet(msg(6, "3924", "a9eb"), -80.0, crc_ok=True)
+    clock.sleep(1)
+    d.process_packet(msg(6, "3924", "a9eb"), -80.0, crc_ok=True)
+    # 3924 talks first: the bridge answers
+    d.process_packet(msg(0x40, "a9eb", "3924"), -80.0, crc_ok=True)
+    d.process_packet(_ack(0x40, "3924", "a9eb"), -80.0, crc_ok=True)
+    clock.sleep(20)
+    v = d.stats.to_dict()["devices"]
+    v = next(x for x in v if x["addr"] == "3924")
+    assert (v["dn_msgs"], v["dn_tx"], v["dn_ok"]) == (2, 3, 1)
+    assert (v["up_msgs"], v["up_tx"], v["up_ok"]) == (1, 1, 1)
+    assert v["ack_q_last"] == 0xC3

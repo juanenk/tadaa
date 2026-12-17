@@ -54,6 +54,9 @@ function devStatus(d, now) {
 // Aparatos a los que ayuda el relay (vacío = a todos)
 const helpList = () => S.d?.relay?.settings?.help_addrs || [];
 const helped = d => d.role !== 'bridge' && helpList().includes(d.addr);
+// Conversaciones (mensaje + acuse en claro): % entregados y repeticiones por mensaje
+const exStats = (msgs, tx, ok) => msgs ? {pct: Math.round(100 * ok / msgs), rep: (tx - msgs) / msgs, n: msgs} : null;
+const exTxt = x => x ? `${x.pct} % contestados · ${nf(x.rep)} repeticiones por mensaje (${nf(x.n)} mensajes)` : '-';
 const connTxt = d => d.conn_pct == null ? '' : `contesta ${d.conn_pct} % de las horas`;
 const rssiTxt = r => r == null ? '-' : nf(r) + ' dBm';
 const rssiQ = r => r == null ? '' : r > -70 ? 'excelente' : r > -82 ? 'buena' : r > -92 ? 'justa' : 'débil';
@@ -106,19 +109,18 @@ function renderAB() {
   const head = (ab.running ? `En marcha desde ${new Date(ab.from * 1000).toLocaleString('es-ES', {dateStyle: 'short', timeStyle: 'short'})}. `
       + `Ahora: <b>${hourNow % 2 ? 'sin relay' : 'con relay'}</b> hasta las ${new Date((hourNow + 1) * 3600000).toLocaleTimeString('es-ES', {timeStyle: 'short'})}. `
       : 'Terminada. ') + `Horas completas: ${h.on} con relay y ${h.off} sin relay.`;
-  const rate = x => x && x.mto ? Math.min(100, Math.round(100 * x.mfrom / x.mto)) : null;
-  const perH = (x, n) => x && n ? nf(x.mto / n) : '-';
+  const ex = x => x ? exStats(x.dn_msgs, x.dn_tx, x.dn_ok) : null;
+  const cell = x => x ? `${x.pct} % · ${nf(x.rep)} rep.` : '-';
   const rows = S.devices.filter(d => ab.devices[d.addr] && d.role !== 'bridge' && !d.hidden).map(d => {
-    const on = ab.devices[d.addr].on, off = ab.devices[d.addr].off, ron = rate(on), roff = rate(off);
-    const verdict = ron == null || roff == null || (on.mto + off.mto) < 20 ? '<span class="mut">faltan datos</span>'
-      : ron - roff >= 5 ? '<span class="good">mejor con relay</span>' : roff - ron >= 5 ? '<span class="badc">peor con relay</span>' : 'igual';
-    return `<tr><td>${helped(d) ? '★ ' : ''}${esc(d.label)}</td><td class="n">${perH(on, h.on)} · ${ron ?? '-'} %</td>`
-      + `<td class="n">${perH(off, h.off)} · ${roff ?? '-'} %</td><td>${verdict}</td></tr>`;
+    const on = ex(ab.devices[d.addr].on), off = ex(ab.devices[d.addr].off);
+    const verdict = !on || !off || on.n < 20 || off.n < 20 ? '<span class="mut">faltan datos</span>'
+      : off.rep - on.rep >= 0.1 || on.pct - off.pct >= 5 ? '<span class="good">mejor con relay</span>'
+      : on.rep - off.rep >= 0.1 || off.pct - on.pct >= 5 ? '<span class="badc">peor con relay</span>' : 'igual';
+    return `<tr><td>${helped(d) ? '★ ' : ''}${esc(d.label)}</td><td class="n">${cell(on)}</td><td class="n">${cell(off)}</td><td>${verdict}</td></tr>`;
   }).join('');
   $('abbody').innerHTML = `<p class="mut">${head}</p>
     <div class="tablewrap"><table class="list"><tr><th>Aparato</th><th>Con relay</th><th>Sin relay</th><th></th></tr>${rows}</table></div>
-    <p class="mut">Cada celda: mensajes del puente al aparato por hora · respuestas del aparato por cada 100 de esos mensajes (no llega a 100 aunque todo vaya bien: el puente también le manda acuses de recibo). Lo que importa es la diferencia entre las dos columnas. Si el relay ayuda, con relay el puente
-    repite menos (menos mensajes por hora) y el aparato contesta más. Hacen falta al menos 1–2 días para que sea fiable.
+    <p class="mut">Cada celda: % de mensajes del puente que el aparato contestó · repeticiones por mensaje (cuando no contesta, el puente lo repite). Si el relay ayuda, con relay sube el % y bajan las repeticiones. Hacen falta al menos 1–2 días para que sea fiable.
     En los aparatos lejos del relay el % no sirve: el relay no oye sus respuestas.</p>`;
 }
 
@@ -320,12 +322,13 @@ $('showhidden').onchange = () => { renderMap(); renderDevList(); };
 function renderDevList() {
   const now = S.d?.relay?.time || S.now;
   const devs = visibleDevices();
-  $('devlist').innerHTML = devs.length ? `<tr><th>Dispositivo</th><th>Tipo</th><th>Oído</th><th>Conexión 24 h</th><th>Señal</th><th class="n">Reenviados 24 h</th><th class="n">Total</th></tr>` +
+  $('devlist').innerHTML = devs.length ? `<tr><th>Dispositivo</th><th>Tipo</th><th>Oído</th><th>Conexión 24 h</th><th>Entregados 24 h</th><th>Señal</th><th class="n">Reenviados 24 h</th><th class="n">Total</th></tr>` +
     devs.map(d => {
       const st = devStatus(d, now);
       return `<tr data-a="${esc(d.addr)}"><td><span class="dot" style="--c:${st.c}"></span>${esc(d.label)}${d.mute ? ' 🔕' : ''}${d.hidden ? ' <span class="mut">(oculto)</span>' : ''}</td>
         <td>${esc(S.roles[d.role] || d.role)}</td><td>${esc(ago(d.last_seen, now))}</td>
-        <td>${d.role === 'bridge' || d.conn_pct == null ? '-' : esc(d.conn_pct + ' % (' + st.t + ')')}</td><td>${esc(rssiTxt(d.rssi_avg))}</td>
+        <td>${d.role === 'bridge' || d.conn_pct == null ? '-' : esc(d.conn_pct + ' % (' + st.t + ')')}</td>
+        <td>${(x => d.role === 'bridge' || !x ? '-' : esc(x.pct + ' % · ' + nf(x.rep) + ' rep.'))(exStats(d.dn_msgs_24h, d.dn_tx_24h, d.dn_ok_24h))}</td><td>${esc(rssiTxt(d.rssi_avg))}</td>
         <td class="n">${nf(d.relayed_24h)}</td><td class="n">${nf(d.relayed_total)}</td></tr>`;
     }).join('') : '<tr><td class="mut">Ninguno todavía.</td></tr>';
   $('devlist').querySelectorAll('tr[data-a]').forEach(tr => tr.onclick = () => { selectDevice(tr.dataset.a); $('devpanel').scrollIntoView({behavior: 'smooth', block: 'nearest'}); });
@@ -381,6 +384,9 @@ async function renderDevPanel(loadChart) {
         <tr><td>Llamadas del puente (24 h / total)</td><td>${nf(d.called_24h)} / ${nf(d.to_total)}</td></tr>
         <tr><td>Última llamada del puente</td><td>${esc(d.last_to ? ago(d.last_to, now) : '-')}</td></tr>
         <tr><td>Conexión (24 h)</td><td>${d.conn_pct == null ? '-' : esc(connTxt(d) + ' en que lo llamó el puente (' + d.hours_called + ' h)')}</td></tr>
+        ${d.role === 'bridge' ? '' : `<tr><td>Mensajes del puente (24 h)</td><td>${esc(exTxt(exStats(d.dn_msgs_24h, d.dn_tx_24h, d.dn_ok_24h)))}</td></tr>
+        <tr><td>Mensajes al puente (24 h)</td><td>${esc(exTxt(exStats(d.up_msgs_24h, d.up_tx_24h, d.up_ok_24h)))}</td></tr>
+        <tr><td>Dato de sus acuses <span class="mut">(¿señal? sin confirmar)</span></td><td>${d.ack_q_24h == null ? '-' : nf(d.ack_q_24h)}</td></tr>`}
       </table>
     </div>
     <div class="k" style="margin-top:8px">Últimas 48 horas</div>

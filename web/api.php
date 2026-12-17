@@ -205,6 +205,21 @@ function ingest_devices(array $r, int $started, int $now): void {
                     $dv['pan'] ?? null, $started, $rx, $rel, $to, $bc, $addr]);
         }
         $pdo->prepare('UPDATE devices SET prev_mto = ?, prev_mfrom = ? WHERE addr = ?')->execute([$mto, $mfrom, $addr]);
+        // Conversaciones: diferencias de los contadores, sumadas a la hora en curso
+        $ex = [];
+        foreach (EX_KEYS as $k) {
+            $v = (int)($dv[$k] ?? 0);
+            $ex[$k] = max(0, $v - ($same ? (int)($old["prev_$k"] ?? 0) : 0));
+            $pdo->prepare("UPDATE devices SET prev_$k = ? WHERE addr = ?")->execute([$v, $addr]);
+        }
+        $q = $dv['ack_q_avg'] ?? null;
+        if ($q !== null) $pdo->prepare('UPDATE devices SET ack_q = ? WHERE addr = ?')->execute([(float)$q, $addr]);
+        if (array_sum($ex) > 0 || $q !== null) {
+            $pdo->prepare('INSERT INTO dev_hour (addr, ts, ' . implode(', ', EX_KEYS) . ', q_sum, q_n) VALUES (?, ?, ' . implode(', ', array_fill(0, count(EX_KEYS), '?')) . ', ?, ?)
+                ON CONFLICT(addr, ts) DO UPDATE SET ' . implode(', ', array_map(fn($k) => "$k = $k + excluded.$k", EX_KEYS)) . ',
+                q_sum = q_sum + excluded.q_sum, q_n = q_n + excluded.q_n')
+                ->execute(array_merge([$addr, $hour], array_values($ex), [$q === null ? 0 : (float)$q, $q === null ? 0 : 1]));
+        }
         if ($lastTo > 0) $pdo->prepare('UPDATE devices SET last_to = max(last_to, CAST(? AS INTEGER)) WHERE addr = ?')->execute([$lastTo, $addr]);
         if ($dRx > 0 || $dRel > 0 || $dTo > 0) {
             $rssi = $dRx > 0 ? ($dv['rssi_avg'] ?? null) : null;
@@ -252,21 +267,28 @@ function ab_summary(): ?array {
     $h1 = intdiv($to, 3600) * 3600;                    // la hora en curso no cuenta
     $hours = ['on' => 0, 'off' => 0];
     for ($h = $h0; $h < $h1; $h += 3600) $hours[intdiv($h, 3600) % 2 ? 'off' : 'on']++;
-    $st = db()->prepare("SELECT d.addr, ((h.ts / 3600) % 2) off, sum(h.mto) mto, sum(h.mfrom) mfrom, sum(h.rx) rx
+    $st = db()->prepare("SELECT d.addr, ((h.ts / 3600) % 2) off, sum(h.mto) mto, sum(h.mfrom) mfrom, sum(h.rx) rx,
+        sum(h.dn_msgs) dn_msgs, sum(h.dn_tx) dn_tx, sum(h.dn_ok) dn_ok, sum(h.up_msgs) up_msgs, sum(h.up_tx) up_tx, sum(h.up_ok) up_ok
         FROM dev_hour h JOIN devices d ON d.addr = h.addr WHERE d.role != 'bridge' AND d.name != '' AND d.hidden = 0
         AND h.ts >= ? AND h.ts < ? GROUP BY d.addr, off");
     $st->execute([$h0, $h1]);
     $dev = [];
-    foreach ($st as $r) $dev[$r['addr']][(int)$r['off'] ? 'off' : 'on'] = ['mto' => (int)$r['mto'], 'mfrom' => (int)$r['mfrom'], 'rx' => (int)$r['rx']];
+    foreach ($st as $r) {
+        $x = ['mto' => (int)$r['mto'], 'mfrom' => (int)$r['mfrom'], 'rx' => (int)$r['rx']];
+        foreach (EX_KEYS as $k) $x[$k] = (int)$r[$k];
+        $dev[$r['addr']][(int)$r['off'] ? 'off' : 'on'] = $x;
+    }
     return ['running' => $running, 'from' => $from, 'to' => $to, 'hours' => $hours, 'devices' => $dev];
 }
 
 function devices_merged(): array {
     $now = time();
-    $rows = db()->query('SELECT addr, name, role, x, y, hidden, mute, first_seen, last_seen, last_to, rx_total, relayed_total, to_total, beacons_total,
+    $rows = db()->query('SELECT addr, name, role, x, y, hidden, mute, ack_q, first_seen, last_seen, last_to, rx_total, relayed_total, to_total, beacons_total,
         rssi_avg, rssi_last, lqi_last, pan FROM devices ORDER BY last_seen DESC')->fetchAll();
     // Conectividad: de las horas en que el puente llamó al aparato, en cuántas se le oyó contestar
     $st = db()->prepare('SELECT addr, sum(rx) rx, sum(relayed) relayed, sum(called) called,
+        sum(dn_msgs) dn_msgs, sum(dn_tx) dn_tx, sum(dn_ok) dn_ok, sum(up_msgs) up_msgs, sum(up_tx) up_tx, sum(up_ok) up_ok,
+        CASE WHEN sum(q_n) > 0 THEN sum(q_sum) / sum(q_n) END q24,
         sum(called > 0) h_called, sum(called > 0 AND rx > 0) h_ok FROM dev_hour WHERE ts >= ? GROUP BY addr');
     $st->execute([$now - 86400]);
     $day = [];
@@ -277,6 +299,8 @@ function devices_merged(): array {
         $r['called_24h'] = (int)($day[$r['addr']]['called'] ?? 0);
         $hc = (int)($day[$r['addr']]['h_called'] ?? 0);
         $r['hours_called'] = $hc;
+        foreach (EX_KEYS as $k) $r[$k . '_24h'] = (int)($day[$r['addr']][$k] ?? 0);
+        $r['ack_q_24h'] = isset($day[$r['addr']]['q24']) ? round((float)$day[$r['addr']]['q24'], 1) : null;
         $r['conn_pct'] = $hc ? (int)round(100 * (int)$day[$r['addr']]['h_ok'] / $hc) : null;
         foreach (['first_seen', 'last_seen', 'last_to', 'rx_total', 'relayed_total', 'to_total', 'beacons_total', 'hidden', 'mute'] as $k) $r[$k] = (int)$r[$k];
         $r['label'] = device_label($r);

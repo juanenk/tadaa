@@ -15,6 +15,11 @@ DUTY_WINDOW_S = 3600.0
 FCS_WINDOW = 500
 RECENT_FRAMES = 60       # raw frames kept for diagnosis (sent to the panel)
 RECENT_MAX_BYTES = 128
+#: A message without a reply after this long counts as not delivered.
+EXCHANGE_WINDOW_S = 10.0
+#: Long Tado frames: 0x69 carries an (encrypted) message, 0x42 is the plain reply
+#: ``04 0d xx yy 35 0c 80 3f`` + CRC-16/KERMIT, with the same sequence byte (raw[2]).
+TADO_MSG, TADO_ACK = 0x69, 0x42
 
 COUNTER_NAMES = (
     "rx_packets",      # complete packets read from the radio
@@ -63,6 +68,17 @@ class Device:
     last_to: float = 0.0   # when one of those was last heard (wall time)
     msg_to: int = 0        # of those, real messages (longer than a wake-up call)
     msg_from: int = 0      # messages (not calls) sent by this device
+    # Exchanges, counted when they finish (reply heard, or EXCHANGE_WINDOW_S without one).
+    # dn: messages from the bridge to this device; up: from this device to the bridge.
+    dn_msgs: int = 0       # different messages
+    dn_tx: int = 0         # transmissions, repeats included
+    dn_ok: int = 0         # messages answered by the device
+    up_msgs: int = 0
+    up_tx: int = 0
+    up_ok: int = 0
+    #: Byte 2 of the device's replies: might be how well it hears the bridge (unconfirmed).
+    ack_q_avg: float | None = None
+    ack_q_last: int | None = None
     beacons: int = 0
     rssi_avg: float | None = None
     rssi_last: float | None = None
@@ -80,6 +96,10 @@ class Device:
             "last_to": round(self.last_to),
             "msg_to": self.msg_to,
             "msg_from": self.msg_from,
+            "dn_msgs": self.dn_msgs, "dn_tx": self.dn_tx, "dn_ok": self.dn_ok,
+            "up_msgs": self.up_msgs, "up_tx": self.up_tx, "up_ok": self.up_ok,
+            "ack_q_avg": None if self.ack_q_avg is None else round(self.ack_q_avg, 1),
+            "ack_q_last": self.ack_q_last,
             "beacons": self.beacons,
             "rssi_avg": None if self.rssi_avg is None else round(self.rssi_avg, 1),
             "rssi_last": self.rssi_last,
@@ -114,6 +134,10 @@ class RelayStats:
     _recent_long: deque = field(default_factory=lambda: deque(maxlen=150), repr=False)
     #: frequency offsets (Hz) of the last frames with a valid checksum
     _foff: deque = field(default_factory=lambda: deque(maxlen=200), repr=False)
+    #: open exchanges: (src, dst, seq) -> [first seen, transmissions, answered]
+    _open: dict = field(default_factory=dict, repr=False)
+    bridge: str | None = None   # the address that talks to everyone (long-frame form)
+    _peers: dict = field(default_factory=dict, repr=False)   # long frames: addr -> set of peers
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     # ------------------------------------------------------------ counters
@@ -168,6 +192,8 @@ class RelayStats:
         pan = f"{frame.src_pan_id:04x}" if frame.src_pan_id is not None else (
             f"{frame.dest_pan_id:04x}" if frame.dest_pan_id is not None else None)
         msg = frame.raw is not None and len(frame.raw) > 12  # not a 12-byte wake-up call
+        if msg and src and dst:
+            self._exchange(frame.raw, src, dst, now)
         with self._lock:
             self.frame_types[frame.frame_type.name] += 1
             if pan:
@@ -196,6 +222,47 @@ class RelayStats:
                 self.links.setdefault(key, [0, 0])[0] += 1
         return src
 
+    # ------------------------------------------------------------ exchanges
+    # The replies are not encrypted, so each message can be followed: if the bridge
+    # repeats it, the valve did not answer the first time.
+    def _exchange(self, raw: bytes, src: str, dst: str, now: float) -> None:
+        with self._lock:
+            # the bridge is the one that exchanges messages with the most devices
+            self._peers.setdefault(src, set()).add(dst)
+            self._peers.setdefault(dst, set()).add(src)
+            self.bridge = max(self._peers, key=lambda a: len(self._peers[a]))
+            self._close_old(now)
+            if raw[0] == TADO_MSG:
+                key = (src, dst, raw[2])
+                ex = self._open.get(key)
+                if ex is None:
+                    self._open[key] = [now, 1, False]
+                else:
+                    ex[1] += 1
+            elif raw[0] == TADO_ACK and len(raw) >= 29 and raw[19:21] == b"\x04\x0d":
+                ex = self._open.get((dst, src, raw[2]))   # reply goes the other way
+                if ex is not None:
+                    ex[2] = True
+                if src != self.bridge and dst == self.bridge:
+                    d = self.devices.get(src)
+                    if d is not None:
+                        q = raw[21]
+                        d.ack_q_last = q
+                        d.ack_q_avg = q if d.ack_q_avg is None else d.ack_q_avg * 0.9 + q * 0.1
+
+    def _close_old(self, now: float, force: bool = False) -> None:
+        for key in [k for k, ex in self._open.items() if force or now - ex[0] > EXCHANGE_WINDOW_S]:
+            src, dst, _ = key
+            first, tx, ok = self._open.pop(key)
+            if self.bridge is None:
+                continue
+            if src == self.bridge and dst in self.devices:
+                d = self.devices[dst]
+                d.dn_msgs += 1; d.dn_tx += tx; d.dn_ok += ok
+            elif dst == self.bridge and src in self.devices:
+                d = self.devices[src]
+                d.up_msgs += 1; d.up_tx += tx; d.up_ok += ok
+
     def mark_relayed(self, frame: MACFrame) -> None:
         src = addr_str(frame.src_addr)
         dst = addr_str(frame.dest_addr)
@@ -221,6 +288,7 @@ class RelayStats:
         air = self.airtime_last_hour()
         ratio, n = self.fcs_ratio()
         with self._lock:
+            self._close_old(now)
             c = {k: self.counters.get(k, 0) for k in COUNTER_NAMES}
             uptime = now - self.started_at
             h, m, s = int(uptime // 3600), int(uptime % 3600 // 60), int(uptime % 60)
