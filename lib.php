@@ -129,6 +129,34 @@ function queue_command(string $type, array $args = [], string $origin = 'web'): 
     return (int)db()->lastInsertId();
 }
 
+// Aparatos vistos en menos de GHOST_MIN tramas (oídos + llamadas) y sin nombre: señales sueltas
+// (un mando, un timbre, ruido que pasó la suma de control). No se muestran ni se anuncian.
+const GHOST_MIN = 3;
+
+// Redes (PAN) de la instalación Tado: las que manda la Raspberry o, si es una versión
+// antigua, la más oída y cualquier otra oída al menos una décima parte de veces.
+function home_pans(?array $relay): array {
+    if (!$relay) return [];
+    if (isset($relay['home_pans']) && is_array($relay['home_pans'])) return $relay['home_pans'];
+    $p = $relay['pans'] ?? [];
+    if (!$p) return [];
+    $max = max($p);
+    if ($max < 50) return [];
+    return array_keys(array_filter($p, fn($n) => $n * 10 >= $max));
+}
+
+function is_foreign(?string $pan, array $home): bool {
+    return $pan !== null && $pan !== '' && $home && !in_array($pan, $home, true);
+}
+
+function new_device_event(string $addr, ?string $pan, array $home, int $now): void {
+    if (is_foreign($pan, $home))
+        add_event('Aparato ajeno a Tado detectado: ' . strtoupper($addr) . ' (red ' . strtoupper($pan) . ', la tuya es '
+            . strtoupper(implode('/', $home)) . '). El relay no le reenvía nada', 'warn', $now);
+    else
+        add_event('Nuevo dispositivo detectado: ' . strtoupper($addr), 'info', $now);
+}
+
 function device_label(array $d): string {
     return $d['name'] !== '' ? $d['name'] : ('Dispositivo ' . strtoupper((string)$d['addr']));
 }
