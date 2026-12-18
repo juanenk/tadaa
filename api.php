@@ -92,7 +92,8 @@ function ingest(array $s): never {
         $delta['relayed'] = $dv('relayed');
         $delta['dup'] = $dv('duplicates');
         $delta['invalid'] = $dv('rx_invalid') + $dv('rx_fcs_bad');
-        $delta['skipped'] = $dv('skipped_paused') + $dv('skipped_pan') + $dv('skipped_strong') + $dv('skipped_duty') + $dv('skipped_duty_calls') + $dv('skipped_other') + $dv('skipped_ack') + $dv('skipped_stale') + $dv('skipped_late_call') + $dv('skipped_foreign');
+        $delta['skipped'] = $dv('skipped_paused') + $dv('skipped_pan') + $dv('skipped_strong') + $dv('skipped_duty') + $dv('skipped_duty_calls') + $dv('skipped_other') + $dv('skipped_ack') + $dv('skipped_stale') + $dv('skipped_late_call') + $dv('skipped_foreign')
+            + $dv('skipped_lottery') + $dv('skipped_answered');
         $delta['lost'] = $dv('rx_overflow') + $dv('rx_timeout') + $dv('rx_bad_length') + $dv('tx_errors');
         $delta['recoveries'] = $dv('recoveries') + $dv('reinits');
         $delta['errors'] = $dv('errors');
@@ -168,6 +169,10 @@ function ingest_devices(array $r, int $started, int $now): void {
     $since = kv_get('ab_since');
     if ($ab && !$since) { kv_set('ab_since', $now); add_event('Prueba A/B iniciada: el relay reenvía en las horas pares (UTC) y solo escucha en las impares', 'info', $now); }
     if (!$ab && $since) { kv_set('ab_last', [$since, $now]); db()->prepare('DELETE FROM kv WHERE k = ?')->execute(['ab_since']); add_event('Prueba A/B terminada', 'info', $now); }
+    $lot = !empty($r['settings']['lottery_test']);
+    $lsince = kv_get('lot_since');
+    if ($lot && !$lsince) { kv_set('lot_since', $now); add_event('Sorteo por mensaje iniciado: el relay reenvía la mitad de las conversaciones, elegidas al azar', 'info', $now); }
+    if (!$lot && $lsince) { kv_set('lot_last', [$lsince, $now]); db()->prepare('DELETE FROM kv WHERE k = ?')->execute(['lot_since']); add_event('Sorteo por mensaje terminado', 'info', $now); }
     $get = $pdo->prepare('SELECT * FROM devices WHERE addr = ?');
     $home = home_pans($r);
     foreach (($r['devices'] ?? []) as $dv) {
@@ -211,16 +216,18 @@ function ingest_devices(array $r, int $started, int $now): void {
         $pdo->prepare('UPDATE devices SET prev_mto = ?, prev_mfrom = ? WHERE addr = ?')->execute([$mto, $mfrom, $addr]);
         // Conversaciones: diferencias de los contadores, sumadas a la hora en curso
         $ex = [];
-        foreach (EX_KEYS as $k) {
+        foreach (HOUR_KEYS as $k) {
             $v = (int)($dv[$k] ?? 0);
             $ex[$k] = max(0, $v - ($same ? (int)($old["prev_$k"] ?? 0) : 0));
             $pdo->prepare("UPDATE devices SET prev_$k = ? WHERE addr = ?")->execute([$v, $addr]);
         }
         $q = $dv['ack_q_avg'] ?? null;
         if ($q !== null) $pdo->prepare('UPDATE devices SET ack_q = ? WHERE addr = ?')->execute([(float)$q, $addr]);
+        if (($dv['lat_ms'] ?? null) !== null && (int)($dv['lat_n'] ?? 0) >= 5)
+            $pdo->prepare('UPDATE devices SET lat_ms = ? WHERE addr = ?')->execute([(float)$dv['lat_ms'], $addr]);
         if (array_sum($ex) > 0 || $q !== null) {
-            $pdo->prepare('INSERT INTO dev_hour (addr, ts, ' . implode(', ', EX_KEYS) . ', q_sum, q_n) VALUES (?, ?, ' . implode(', ', array_fill(0, count(EX_KEYS), '?')) . ', ?, ?)
-                ON CONFLICT(addr, ts) DO UPDATE SET ' . implode(', ', array_map(fn($k) => "$k = $k + excluded.$k", EX_KEYS)) . ',
+            $pdo->prepare('INSERT INTO dev_hour (addr, ts, ' . implode(', ', HOUR_KEYS) . ', q_sum, q_n) VALUES (?, ?, ' . implode(', ', array_fill(0, count(HOUR_KEYS), '?')) . ', ?, ?)
+                ON CONFLICT(addr, ts) DO UPDATE SET ' . implode(', ', array_map(fn($k) => "$k = $k + excluded.$k", HOUR_KEYS)) . ',
                 q_sum = q_sum + excluded.q_sum, q_n = q_n + excluded.q_n')
                 ->execute(array_merge([$addr, $hour], array_values($ex), [$q === null ? 0 : (float)$q, $q === null ? 0 : 1]));
         }
@@ -285,13 +292,32 @@ function ab_summary(): ?array {
     return ['running' => $running, 'from' => $from, 'to' => $to, 'hours' => $hours, 'devices' => $dev];
 }
 
+// Sorteo por mensaje: suma de las conversaciones reenviadas (lt1) y no reenviadas (lt0) desde que empezó.
+function lot_summary(): ?array {
+    $since = kv_get('lot_since');
+    if ($since) { $from = (int)$since; $to = time(); $running = true; }
+    elseif ($last = kv_get('lot_last')) { [$from, $to] = array_map('intval', $last); $running = false; }
+    else return null;
+    $keys = ['lt1_msgs', 'lt1_tx', 'lt1_ok', 'lt0_msgs', 'lt0_tx', 'lt0_ok'];
+    $st = db()->prepare('SELECT d.addr, ' . implode(', ', array_map(fn($k) => "sum(h.$k) $k", $keys)) . "
+        FROM dev_hour h JOIN devices d ON d.addr = h.addr WHERE d.role != 'bridge' AND h.ts >= ? AND h.ts <= ? GROUP BY d.addr");
+    $st->execute([intdiv($from, 3600) * 3600, $to]);
+    $dev = [];
+    foreach ($st as $r) {
+        if ((int)$r['lt1_msgs'] + (int)$r['lt0_msgs'] === 0) continue;
+        foreach ($keys as $k) $dev[$r['addr']][$k] = (int)$r[$k];
+    }
+    return ['running' => $running, 'from' => $from, 'to' => $to, 'devices' => $dev];
+}
+
 function devices_merged(): array {
     $now = time();
-    $rows = db()->query('SELECT addr, name, role, x, y, hidden, mute, ack_q, first_seen, last_seen, last_to, rx_total, relayed_total, to_total, beacons_total,
+    $rows = db()->query('SELECT addr, name, role, x, y, hidden, mute, ack_q, lat_ms, first_seen, last_seen, last_to, rx_total, relayed_total, to_total, beacons_total,
         rssi_avg, rssi_last, lqi_last, pan FROM devices ORDER BY last_seen DESC')->fetchAll();
     // Conectividad: de las horas en que el puente llamó al aparato, en cuántas se le oyó contestar
     $st = db()->prepare('SELECT addr, sum(rx) rx, sum(relayed) relayed, sum(called) called,
         sum(dn_msgs) dn_msgs, sum(dn_tx) dn_tx, sum(dn_ok) dn_ok, sum(up_msgs) up_msgs, sum(up_tx) up_tx, sum(up_ok) up_ok,
+        ' . implode(', ', array_map(fn($k) => "sum($k) $k", TEST_KEYS)) . ',
         CASE WHEN sum(q_n) > 0 THEN sum(q_sum) / sum(q_n) END q24,
         sum(called > 0) h_called, sum(called > 0 AND rx > 0) h_ok FROM dev_hour WHERE ts >= ? GROUP BY addr');
     $st->execute([$now - 86400]);
@@ -307,7 +333,8 @@ function devices_merged(): array {
         $r['called_24h'] = (int)($day[$r['addr']]['called'] ?? 0);
         $hc = (int)($day[$r['addr']]['h_called'] ?? 0);
         $r['hours_called'] = $hc;
-        foreach (EX_KEYS as $k) $r[$k . '_24h'] = (int)($day[$r['addr']][$k] ?? 0);
+        foreach (HOUR_KEYS as $k) $r[$k . '_24h'] = (int)($day[$r['addr']][$k] ?? 0);
+        $r['lat_ms'] = $r['lat_ms'] === null ? null : round((float)$r['lat_ms'], 1);
         $r['ack_q_24h'] = isset($day[$r['addr']]['q24']) ? round((float)$day[$r['addr']]['q24'], 1) : null;
         $r['conn_pct'] = $hc ? (int)round(100 * (int)$day[$r['addr']]['h_ok'] / $hc) : null;
         foreach (['first_seen', 'last_seen', 'last_to', 'rx_total', 'relayed_total', 'to_total', 'beacons_total', 'hidden', 'mute'] as $k) $r[$k] = (int)$r[$k];
@@ -343,6 +370,7 @@ function status(): never {
         'devices' => devices_merged(),
         'home_pans' => home_pans($L['d']['relay'] ?? null),
         'ab' => ab_summary(),
+        'lot' => lot_summary(),
         'relay_pos' => kv_get('relay_pos'),
         'plan' => plan_file() !== null,
         'plan_opacity' => kv_get('plan_opacity', 0.35),

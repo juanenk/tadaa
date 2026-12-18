@@ -167,11 +167,20 @@ page_head('Panel', csrf_token()); ?>
       <label class="inline"><input type="checkbox" id="s_acks"> Reenviar también los ACK</label>
       <div><b>Reenvío:</b> <span id="s_help" class="mut"></span></div>
       <label class="inline"><input type="checkbox" id="s_ab"> <b>Prueba A/B:</b> reenviar solo en las horas pares y escuchar sin reenviar en las impares, para comparar</label>
+      <label class="inline"><input type="checkbox" id="s_lot"> <b>Sorteo por mensaje:</b> reenviar la mitad de las conversaciones, elegidas al azar, para comparar (más rápido y justo que por horas)</label>
       <label class="inline"><input type="checkbox" id="s_foreign"> Aislar aparatos ajenos a Tado: no reenviar nada de otras redes (vecinos, alarmas, timbres…)</label>
       <label class="inline"><input type="checkbox" id="s_regen"> Rehacer las ráfagas de despertar con la cuenta atrás corregida (si no, se reenvían tal cual)</label>
       <label class="inline"><input type="checkbox" id="s_bcast"> Con aparatos marcados, reenviar también los avisos generales del puente (ráfagas de despertar)</label>
     </div>
     <button class="btn sec" id="s_save">Aplicar</button> <span id="s_msg" class="mut"></span>
+  </div>
+  <div class="card" id="attrcard">
+    <div class="k">¿A quién contestan? · copias del relay (24 h)</div>
+    <div id="attrbody"></div>
+  </div>
+  <div class="card hide" id="lotcard">
+    <div class="k">Sorteo por mensaje · conversaciones reenviadas frente a no reenviadas</div>
+    <div id="lotbody"></div>
   </div>
   <div class="card hide" id="abcard">
     <div class="k">Prueba A/B · con relay frente a sin relay</div>
