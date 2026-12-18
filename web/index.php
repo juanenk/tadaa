@@ -167,6 +167,7 @@ page_head('Panel', csrf_token()); ?>
       <label class="inline"><input type="checkbox" id="s_acks"> Reenviar también los ACK</label>
       <div><b>Reenvío:</b> <span id="s_help" class="mut"></span></div>
       <label class="inline"><input type="checkbox" id="s_ab"> <b>Prueba A/B:</b> reenviar solo en las horas pares y escuchar sin reenviar en las impares, para comparar</label>
+      <label class="inline"><input type="checkbox" id="s_foreign"> Aislar aparatos ajenos a Tado: no reenviar nada de otras redes (vecinos, alarmas, timbres…)</label>
       <label class="inline"><input type="checkbox" id="s_regen"> Rehacer las ráfagas de despertar con la cuenta atrás corregida (si no, se reenvían tal cual)</label>
       <label class="inline"><input type="checkbox" id="s_bcast"> Con aparatos marcados, reenviar también los avisos generales del puente (ráfagas de despertar)</label>
     </div>

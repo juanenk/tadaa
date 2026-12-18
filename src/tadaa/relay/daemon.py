@@ -172,8 +172,13 @@ class RelayDaemon:
         if s.ab_test and ab_off_hour(time.time()):
             st.inc("skipped_ab")
             return "ab_off"
+        pan = frame.dest_pan_id if frame.dest_pan_id is not None else frame.src_pan_id
+        if s.isolate_foreign and pan is not None:
+            home = s.pan_ids or self.stats.home_pans()
+            if home and f"{pan:04x}" not in home:
+                st.inc("skipped_foreign")
+                return "foreign"
         if s.pan_ids:
-            pan = frame.dest_pan_id if frame.dest_pan_id is not None else frame.src_pan_id
             if pan is None or f"{pan:04x}" not in s.pan_ids:
                 st.inc("skipped_pan")
                 return "pan"

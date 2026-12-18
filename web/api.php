@@ -92,7 +92,7 @@ function ingest(array $s): never {
         $delta['relayed'] = $dv('relayed');
         $delta['dup'] = $dv('duplicates');
         $delta['invalid'] = $dv('rx_invalid') + $dv('rx_fcs_bad');
-        $delta['skipped'] = $dv('skipped_paused') + $dv('skipped_pan') + $dv('skipped_strong') + $dv('skipped_duty') + $dv('skipped_duty_calls') + $dv('skipped_other') + $dv('skipped_ack') + $dv('skipped_stale') + $dv('skipped_late_call');
+        $delta['skipped'] = $dv('skipped_paused') + $dv('skipped_pan') + $dv('skipped_strong') + $dv('skipped_duty') + $dv('skipped_duty_calls') + $dv('skipped_other') + $dv('skipped_ack') + $dv('skipped_stale') + $dv('skipped_late_call') + $dv('skipped_foreign');
         $delta['lost'] = $dv('rx_overflow') + $dv('rx_timeout') + $dv('rx_bad_length') + $dv('tx_errors');
         $delta['recoveries'] = $dv('recoveries') + $dv('reinits');
         $delta['errors'] = $dv('errors');
@@ -169,6 +169,7 @@ function ingest_devices(array $r, int $started, int $now): void {
     if ($ab && !$since) { kv_set('ab_since', $now); add_event('Prueba A/B iniciada: el relay reenvía en las horas pares (UTC) y solo escucha en las impares', 'info', $now); }
     if (!$ab && $since) { kv_set('ab_last', [$since, $now]); db()->prepare('DELETE FROM kv WHERE k = ?')->execute(['ab_since']); add_event('Prueba A/B terminada', 'info', $now); }
     $get = $pdo->prepare('SELECT * FROM devices WHERE addr = ?');
+    $home = home_pans($r);
     foreach (($r['devices'] ?? []) as $dv) {
         $addr = strtolower((string)($dv['addr'] ?? ''));
         if (!preg_match('/^[0-9a-f]{4}([0-9a-f]{12})?$/', $addr)) continue;
@@ -195,8 +196,11 @@ function ingest_devices(array $r, int $started, int $now): void {
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
                 ->execute([$addr, $now, $lastSeen, $dRx, $dRel, $dTo, $dBc, $dv['rssi_avg'] ?? null, $dv['rssi_last'] ?? null,
                     $dv['lqi_last'] ?? null, $dv['pan'] ?? null, $started, $rx, $rel, $to, $bc]);
-            add_event('Nuevo dispositivo detectado: ' . strtoupper($addr), 'info', $now);
+            if ($dRx + $dTo >= GHOST_MIN) new_device_event($addr, $dv['pan'] ?? null, $home, $now);
         } else {
+            $before = (int)$old['rx_total'] + (int)$old['to_total'];
+            if ($before < GHOST_MIN && $before + $dRx + $dTo >= GHOST_MIN && $old['name'] === '')
+                new_device_event($addr, $dv['pan'] ?? $old['pan'], $home, $now);
             $pdo->prepare('UPDATE devices SET last_seen = max(last_seen, CAST(? AS INTEGER)), rx_total = rx_total + ?, relayed_total = relayed_total + ?,
                 to_total = to_total + ?, beacons_total = beacons_total + ?, rssi_avg = coalesce(?, rssi_avg), rssi_last = coalesce(?, rssi_last),
                 lqi_last = coalesce(?, lqi_last), pan = coalesce(?, pan), prev_started = ?, prev_rx = ?, prev_relayed = ?, prev_to = ?, prev_beacons = ?
@@ -293,7 +297,11 @@ function devices_merged(): array {
     $st->execute([$now - 86400]);
     $day = [];
     foreach ($st as $r) $day[$r['addr']] = $r;
+    $home = home_pans(latest()['d']['relay'] ?? null);
     foreach ($rows as &$r) {
+        $r['foreign'] = is_foreign($r['pan'], $home);
+        $r['ghost'] = $r['name'] === '' && in_array($r['role'], ['unknown', ''], true)
+            && (int)$r['rx_total'] + (int)$r['to_total'] < GHOST_MIN;
         $r['rx_24h'] = (int)($day[$r['addr']]['rx'] ?? 0);
         $r['relayed_24h'] = (int)($day[$r['addr']]['relayed'] ?? 0);
         $r['called_24h'] = (int)($day[$r['addr']]['called'] ?? 0);
@@ -333,6 +341,7 @@ function status(): never {
         'alerts' => db()->query('SELECT k, since, text FROM alerts WHERE active = 1 ORDER BY since')->fetchAll(),
         'today' => array_map('intval', $today->fetch()),
         'devices' => devices_merged(),
+        'home_pans' => home_pans($L['d']['relay'] ?? null),
         'ab' => ab_summary(),
         'relay_pos' => kv_get('relay_pos'),
         'plan' => plan_file() !== null,

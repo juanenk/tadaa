@@ -137,3 +137,4 @@ pre.out{background:#fffaf1;border:1px solid var(--line);border-radius:10px;paddi
   #mapsvg{min-width:760px}
   .maptools .legend span.mut{display:none}
 }
+.note{background:#fff3dc;border:1px solid #ffd58a;border-radius:10px;padding:10px 12px;margin:10px 0;font-size:14px;line-height:1.45}

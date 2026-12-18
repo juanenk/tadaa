@@ -13,6 +13,7 @@ MAX_DEVICES = 64
 MAX_LINKS = 256
 DUTY_WINDOW_S = 3600.0
 FCS_WINDOW = 500
+HOME_PAN_MIN = 50        # frames of a PAN before it counts as the home network
 RECENT_FRAMES = 60       # raw frames kept for diagnosis (sent to the panel)
 RECENT_MAX_BYTES = 128
 #: A message without a reply after this long counts as not delivered.
@@ -32,6 +33,7 @@ COUNTER_NAMES = (
     "relayed",         # retransmitted
     "skipped_paused",
     "skipped_pan",
+    "skipped_foreign",  # frame of another network (not the home PAN)
     "skipped_strong",
     "skipped_duty",
     "skipped_duty_calls",
@@ -184,6 +186,16 @@ class RelayStats:
                 self._air.popleft()
             return sum(s for _, s in self._air)
 
+    def home_pans(self) -> list[str]:
+        """PAN IDs of the home network, learned from the traffic: the most
+        heard one plus any other heard at least a tenth as often. Empty until
+        HOME_PAN_MIN frames have been heard (nothing is isolated before)."""
+        with self._lock:
+            top = self.pans.most_common()
+        if not top or top[0][1] < HOME_PAN_MIN:
+            return []
+        return [p for p, n in top if n * 10 >= top[0][1]]
+
     # ------------------------------------------------------------ devices
     def track(self, frame: MACFrame, rssi: float, lqi: int, now: float) -> str | None:
         """Record a valid frame; return the source address (if any)."""
@@ -213,6 +225,8 @@ class RelayStats:
             if dst and dst != "ffff":
                 t = self._device(dst, now)
                 t.to_rx += 1
+                if pan and t.pan is None:
+                    t.pan = pan
                 t.msg_to += msg
                 t.last_to = now
             if src:
@@ -325,6 +339,7 @@ class RelayStats:
                 "freq_offset": ({"n": len(self._foff), "avg_hz": round(sum(self._foff) / len(self._foff)),
                                  "min_hz": min(self._foff), "max_hz": max(self._foff)} if self._foff else None),
                 "pans": dict(self.pans.most_common(8)),
+                "home_pans": self.home_pans(),
                 "frame_types": dict(self.frame_types),
                 "devices": [d.to_dict() for d in
                             sorted(self.devices.values(), key=lambda x: -x.last_seen)],

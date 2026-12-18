@@ -214,12 +214,46 @@ def test_daemon_paused_counts_but_does_not_send(env):
 
 def test_daemon_pan_filter(env):
     clock, sim, drv = env
-    d = make_daemon(drv, pan_ids=["1a2b"])
+    d = make_daemon(drv, pan_ids=["1a2b"], isolate_foreign=False)
     sim.send_on_air(frame(seq=1, pan=0x9999))
     sim.send_on_air(frame(seq=2, pan=0x1A2B), at=clock.t + 0.05)
     pump(clock, d, 0.2)
     assert len(sim.sent) == 1
     assert d.stats.counters["skipped_pan"] == 1
+
+
+def test_daemon_isolates_foreign_network(env):
+    """Once the home PAN is learned, frames of another network are never relayed."""
+    clock, sim, drv = env
+    d = make_daemon(drv)
+    d.stats.pans["1a2b"] = 60  # home network already heard
+    sim.send_on_air(frame(seq=1, src=0x7D82, dst=0xAB0F, pan=0xCDB2))
+    sim.send_on_air(frame(seq=2), at=clock.t + 0.05)
+    pump(clock, d, 0.2)
+    assert len(sim.sent) == 1
+    assert d.stats.counters["skipped_foreign"] == 1
+    devs = {x["addr"]: x for x in d.stats.to_dict()["devices"]}
+    assert devs["7d82"]["pan"] == "cdb2" and devs["ab0f"]["pan"] == "cdb2"
+    assert d.stats.to_dict()["home_pans"] == ["1a2b"]
+
+
+def test_daemon_foreign_not_isolated_before_learning(env):
+    """With too little traffic heard there is no home network yet: relay all."""
+    clock, sim, drv = env
+    d = make_daemon(drv)
+    sim.send_on_air(frame(seq=1, pan=0xCDB2))
+    pump(clock, d, 0.1)
+    assert len(sim.sent) == 1
+    assert d.stats.counters["skipped_foreign"] == 0
+
+
+def test_daemon_isolation_off(env):
+    clock, sim, drv = env
+    d = make_daemon(drv, isolate_foreign=False)
+    d.stats.pans["1a2b"] = 60
+    sim.send_on_air(frame(seq=1, pan=0xCDB2))
+    pump(clock, d, 0.1)
+    assert len(sim.sent) == 1
 
 
 def test_daemon_duty_cycle_limit(env):

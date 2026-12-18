@@ -36,6 +36,9 @@ class RelaySettings:
     rssi_skip_dbm: float | None = None
     #: Only relay frames of these PAN IDs (hex, e.g. "1a2b"). Empty = all.
     pan_ids: list[str] = field(default_factory=list)
+    #: Never relay frames of another network (a PAN ID other than the home
+    #: one(s): pan_ids, or else the ones learned from the traffic).
+    isolate_foreign: bool = True
     #: Only relay frames to or from these devices (short addresses, e.g. "3924").
     #: Empty = relay everything.
     help_addrs: list[str] = field(default_factory=list)
@@ -67,7 +70,7 @@ class RelaySettings:
         """Validate and apply *changes*; raise ValueError on bad input."""
         clean: dict = {}
         for k, v in changes.items():
-            if k in ("paused", "relay_acks", "duty_unlimited", "help_broadcasts", "regen_bursts", "ab_test"):
+            if k in ("paused", "relay_acks", "duty_unlimited", "help_broadcasts", "regen_bursts", "ab_test", "isolate_foreign"):
                 if not isinstance(v, bool):
                     raise ValueError(f"{k} must be true/false")
                 clean[k] = v

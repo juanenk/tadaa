@@ -40,6 +40,7 @@ const FAR_RSSI = -92;  // dBm medios por debajo de los cuales el relay apenas le
 function devStatus(d, now) {
   const heard = d.last_seen ? now - d.last_seen : Infinity;
   const called = d.last_to ? now - d.last_to : Infinity;
+  if (d.foreign) return {c: 'var(--mut)', k: 'foreign', t: 'ajeno a Tado'};
   if (d.role !== 'bridge') {
     if (heard < 900) return {c: 'var(--acc)', k: 'ok', t: 'contesta'};
     // Con señal muy débil en el relay, no oírle contestar no significa que no conteste al
@@ -211,7 +212,8 @@ function renderAB() {
 const W = 1000, H = 640, RELAY_DEF = [420, 320];
 
 function visibleDevices() {
-  return S.devices.filter(d => !d.hidden || $('showhidden').checked);
+  // Las señales sueltas (vistas 1–2 veces, sin nombre) no se muestran: no merece la pena.
+  return S.devices.filter(d => !(d.hidden || d.ghost) || $('showhidden').checked);
 }
 
 function defaultLayout(devs, relayPos) {
@@ -408,12 +410,13 @@ function renderDevList() {
   $('devlist').innerHTML = devs.length ? `<tr><th>Dispositivo</th><th>Tipo</th><th>Oído</th><th>Conexión 24 h</th><th>Entregados 24 h</th><th>Señal</th><th class="n">Reenviados 24 h</th><th class="n">Total</th></tr>` +
     devs.map(d => {
       const st = devStatus(d, now);
-      return `<tr data-a="${esc(d.addr)}"><td><span class="dot" style="--c:${st.c}"></span>${esc(d.label)}${d.mute ? ' 🔕' : ''}${d.hidden ? ' <span class="mut">(oculto)</span>' : ''}</td>
+      return `<tr data-a="${esc(d.addr)}"><td><span class="dot" style="--c:${st.c}"></span>${esc(d.label)}${d.mute ? ' 🔕' : ''}${d.hidden ? ' <span class="mut">(oculto)</span>' : ''}${d.ghost ? ' <span class="mut">(señal suelta)</span>' : ''}${d.foreign ? ' <span class="mut">· ajeno, red ' + esc(d.pan.toUpperCase()) + '</span>' : ''}</td>
         <td>${esc(S.roles[d.role] || d.role)}</td><td>${esc(ago(d.last_seen, now))}</td>
         <td>${d.role === 'bridge' || d.conn_pct == null ? '-' : esc(d.conn_pct + ' % (' + st.t + ')')}</td>
         <td>${(x => d.role === 'bridge' || !x ? '-' : esc(x.pct + ' % · ' + nf(x.rep) + ' rep.'))(exStats(d.dn_msgs_24h, d.dn_tx_24h, d.dn_ok_24h))}</td><td>${esc(rssiTxt(d.rssi_avg))}</td>
         <td class="n">${nf(d.relayed_24h)}</td><td class="n">${nf(d.relayed_total)}</td></tr>`;
-    }).join('') : '<tr><td class="mut">Ninguno todavía.</td></tr>';
+    }).join('') + (n => n && !$('showhidden').checked ? `<tr><td colspan="8" class="mut">${n} señal(es) suelta(s) oculta(s): aparatos sin nombre oídos menos de 3 veces. Si se repiten, aparecerán aquí.</td></tr>` : '')(S.devices.filter(d => d.ghost && !d.hidden).length)
+    : '<tr><td class="mut">Ninguno todavía.</td></tr>';
   $('devlist').querySelectorAll('tr[data-a]').forEach(tr => tr.onclick = () => { selectDevice(tr.dataset.a); $('devpanel').scrollIntoView({behavior: 'smooth', block: 'nearest'}); });
 }
 
@@ -449,6 +452,10 @@ async function renderDevPanel(loadChart) {
       <label>Tipo<select id="dr">${Object.entries(S.roles).map(([k, v]) => `<option value="${k}" ${k === d.role ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
       <button class="btn" id="dsave">Guardar</button>
     </div>
+    ${d.foreign ? `<p class="note">Este aparato <b>no es de tu instalación Tado</b>: emite en otra red (${esc(d.pan.toUpperCase())}; la tuya es ${esc((S.home_pans || []).join('/').toUpperCase() || '-')}).
+      ${S.d?.relay?.settings?.isolate_foreign === false ? 'El aislamiento está desactivado en Ajustes, así que el relay sí reenvía sus mensajes.' : 'El relay está aislándolo: no reenvía nada suyo.'}
+      Suele ser de un vecino o de otro aparato de 868 MHz (alarma, timbre, mando, enchufe). La señal y las horas a las que se le oye ayudan a saber qué es; puedes ponerle nombre y ocultarlo.</p>` : ''}
+    ${d.ghost ? '<p class="mut">Señal suelta: solo se ha oído ' + (d.rx_total + d.to_total) + ' vez/veces. Se mostrará sola si vuelve a aparecer.</p>' : ''}
     <label class="inline"><input type="checkbox" id="dh" ${d.hidden ? 'checked' : ''}> Ocultar del mapa (por ejemplo, si es de un vecino)</label>
     ${d.role === 'bridge' ? '' : `<label class="inline"><input type="checkbox" id="dmute" ${d.mute ? 'checked' : ''}> 🔕 Sin avisos de conexión
       <span class="mut">(no te avisa si deja de oírse; útil para los que están lejos y la pierden de vez en cuando)</span></label>`}
@@ -601,6 +608,7 @@ function renderNow() {
     $('s_acks').checked = !!st.relay_acks;
     $('s_bcast').checked = st.help_broadcasts !== false;
     $('s_regen').checked = st.regen_bursts !== false;
+    $('s_foreign').checked = st.isolate_foreign !== false;
     $('s_ab').checked = !!st.ab_test;
     const hl = st.help_addrs || [];
     $('s_help').textContent = hl.length ? 'Solo para: ' + hl.map(a => (S.devices.find(x => x.addr === a)?.label) || a.toUpperCase()).join(', ')
@@ -659,6 +667,7 @@ $('s_save').onclick = async () => {
     relay_acks: $('s_acks').checked,
     help_broadcasts: $('s_bcast').checked,
     regen_bursts: $('s_regen').checked,
+    isolate_foreign: $('s_foreign').checked,
     ab_test: $('s_ab').checked,
   };
   const id = await sendCmd('settings', args);
