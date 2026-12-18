@@ -14,8 +14,9 @@ from tadaa.cc1101.registers import StatusReg
 from tadaa.packets.fcs import crc_kind
 from tadaa.packets.tado import parse_tado
 from tadaa.packets.ieee802154 import FrameType, MACFrame, parse_mac_frame
+from tadaa.relay.attribution import ReplyTimer
 from tadaa.relay.dedup import DeduplicationBuffer
-from tadaa.relay.metrics import DUTY_WINDOW_S, RelayStats, addr_str
+from tadaa.relay.metrics import DUTY_WINDOW_S, TADO_ACK, TADO_MSG, RelayStats, addr_str
 from tadaa.relay.settings import RelaySettings
 from tadaa.relay import systemd
 
@@ -41,6 +42,10 @@ BURST_GUARD_S = 0.001
 MSG_MIN_LEN = 43
 #: Make the valve wake this much before our copy of the message starts.
 WAKE_MARGIN_S = 0.002
+#: Lottery test: a draw holds for a device while its conversation goes on (frames
+#: less than ARM_GAP_S apart), at most ARM_MAX_S.
+ARM_GAP_S = 10.0
+ARM_MAX_S = 60.0
 
 
 def ab_off_hour(t: float) -> bool:
@@ -50,6 +55,22 @@ def ab_off_hour(t: float) -> bool:
 
 def is_tado_call(raw: bytes) -> bool:
     return len(raw) == TADO_CALL_MAX_LEN and raw[0] == 0x25
+
+
+def msg_key(raw: bytes, frame: MACFrame) -> tuple | None:
+    """(source, destination, sequence) of an encrypted Tado message, else None."""
+    if len(raw) <= TADO_CALL_MAX_LEN or raw[0] != TADO_MSG:
+        return None
+    src, dst = addr_str(frame.src_addr), addr_str(frame.dest_addr)
+    return (src, dst, raw[2]) if src and dst else None
+
+
+def reply_key(raw: bytes, frame: MACFrame) -> tuple | None:
+    """Key of the message a plaintext reply (0x42) answers, else None."""
+    if len(raw) < 29 or raw[0] != TADO_ACK or raw[19:21] != b"\x04\x0d":
+        return None
+    src, dst = addr_str(frame.src_addr), addr_str(frame.dest_addr)
+    return (dst, src, raw[2]) if src and dst else None
 
 
 class _Burst:
@@ -110,6 +131,12 @@ class RelayDaemon:
         self._last_burst: _Burst | None = None
         #: Measured time a transmission takes beyond its air time (SPI, calibration).
         self._tx_extra = 0.001
+        # Tests of the relay: who answered (see attribution.py) and the lottery.
+        self._timer = ReplyTimer(on_outcome=lambda peer, o: self.stats.note_test(peer, "at_" + o))
+        self.stats.latency_source = self._timer.latency_info
+        self._arms: dict[str, list] = {}
+        self._bridge_short: str | None = None
+        self._rng = random.Random()
         self._running = False
         self._last_reinit = time.monotonic()
 
@@ -127,7 +154,7 @@ class RelayDaemon:
         return n >= self.FCS_AUTO_MIN_SAMPLE and ratio is not None and ratio >= self.FCS_AUTO_MIN_RATIO
 
     def process_packet(self, raw: bytes, rssi_dbm: float, lqi: int = 0, crc_ok: bool = False,
-                       freq_off_hz: int = 0) -> str:
+                       freq_off_hz: int = 0, rx_at: float | None = None) -> str:
         """Decide what to do with one received packet.
 
         Returns the outcome: "queued", or the reason it was not relayed
@@ -135,6 +162,7 @@ class RelayDaemon:
         "ack", "duty").
         """
         st = self.stats
+        rx_at = time.monotonic() if rx_at is None else rx_at
         now_wall = time.time()
         st.inc("rx_packets")
         st.last_rx_at = now_wall
@@ -162,6 +190,16 @@ class RelayDaemon:
         if ok or self.settings.fcs_mode == "off":
             st.track(frame, rssi_dbm, lqi, now_wall)
         s = self.settings
+        mkey = msg_key(raw, frame) if ok else None
+        if ok:
+            if is_tado_call(raw):
+                self._bridge_short = addr_str(frame.src_addr)
+            elif mkey is not None:
+                self._timer.on_msg(mkey, rx_at, self._peer(mkey[0], mkey[1]))
+            else:
+                rkey = reply_key(raw, frame)
+                if rkey is not None and self._timer.on_reply(rkey, rx_at):
+                    self._drop_copy(rkey)
 
         if self._dedup.is_duplicate(raw):
             st.inc("duplicates")
@@ -191,6 +229,16 @@ class RelayDaemon:
             elif src not in s.help_addrs and dst not in s.help_addrs:
                 st.inc("skipped_other")
                 return "other"
+        if s.lottery_test:
+            arm = self.stats.arm_of(mkey) if mkey else None
+            if arm is None:
+                peer = self._peer(addr_str(frame.src_addr), addr_str(frame.dest_addr))
+                arm = self._arm(peer, rx_at) if peer else None
+            if arm is not None and mkey:
+                self.stats.set_arm(mkey, arm)
+            if arm is False:
+                st.inc("skipped_lottery")
+                return "lottery_off"
         regen = s.regen_bursts and self._config.sync_mode == 3 and is_tado_call(raw)
         if regen and self._burst is not None and self._burst.key == (raw[1], bytes(raw[4:6])):
             st.inc("burst_calls_merged")
@@ -227,7 +275,38 @@ class RelayDaemon:
         else:
             due = now + random.uniform(self.JITTER_MIN_S, self.JITTER_MAX_S)
         self._pending.append((due, now, raw, frame))
+        if mkey is not None:
+            self._timer.on_queued(mkey)
         return "queued"
+
+    # ------------------------------------------------------------------
+    # Relay tests
+    # ------------------------------------------------------------------
+
+    def _peer(self, src: str | None, dst: str | None) -> str | None:
+        """The device of a conversation: the party that is not the bridge."""
+        bridge = {self.stats.bridge, self._bridge_short}
+        if dst and dst != "ffff" and dst not in bridge:
+            return dst
+        if src and src != "ffff" and src not in bridge:
+            return src
+        return None
+
+    def _arm(self, peer: str, now: float) -> bool:
+        a = self._arms.get(peer)
+        if a is not None and now - a[2] < ARM_GAP_S and now - a[1] < ARM_MAX_S:
+            a[2] = now
+            return a[0]
+        arm = self._rng.random() < 0.5
+        self._arms[peer] = [arm, now, now]
+        return arm
+
+    def _drop_copy(self, key: tuple) -> None:
+        """The reply to the original was heard: our queued copy is not needed."""
+        keep = deque(p for p in self._pending if msg_key(p[2], p[3]) != key)
+        if len(keep) != len(self._pending):
+            self.stats.inc("skipped_answered")
+            self._pending = keep
 
     # ------------------------------------------------------------------
     # Wake-up bursts
@@ -311,7 +390,12 @@ class RelayDaemon:
             self.stats.error(f"TX: {exc}")
             log.warning("TX failed: %s", exc)
             return True
-        self.stats.add_airtime(radio.airtime_s(len(raw), self._config.data_rate_baud))
+        air = radio.airtime_s(len(raw), self._config.data_rate_baud)
+        key = msg_key(raw, frame)
+        if key is not None:
+            end = time.monotonic()
+            self._timer.on_copy(key, end - air, end)
+        self.stats.add_airtime(air)
         self.stats.inc("relayed")
         self.stats.last_relay_at = time.time()
         self.stats.mark_relayed(frame)
@@ -378,6 +462,7 @@ class RelayDaemon:
                     if now >= next_state:
                         next_state = now + self.STATE_CHECK_S
                         self._check_state()
+                        self._timer.expire(time.monotonic())
                         self._check_silence()
                     if now >= next_wd:
                         next_wd = now + self.WATCHDOG_S
@@ -412,7 +497,8 @@ class RelayDaemon:
             self.stats.inc(f"rx_{exc.kind}")
             return True
         if pkt is not None:
-            self.process_packet(pkt.raw, pkt.rssi_dbm, pkt.lqi, pkt.crc_ok, pkt.freq_off_hz)
+            self.process_packet(pkt.raw, pkt.rssi_dbm, pkt.lqi, pkt.crc_ok, pkt.freq_off_hz,
+                                rx_at=time.monotonic())
             return True
         return self._send_due()
 

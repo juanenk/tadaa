@@ -20,6 +20,13 @@ const BUCKET_S = 300;         // historial en tramos de 5 minutos
 const KEEP_DAYS = 400;
 const COMMANDS = ['ping', 'restart_relay', 'restart_agent', 'reboot', 'settings', 'logs', 'update'];
 const EX_KEYS = ['dn_msgs', 'dn_tx', 'dn_ok', 'up_msgs', 'up_tx', 'up_ok'];
+// Pruebas del relay, por aparato. at_*: qué pasó con cada copia de un mensaje (salvado: contestó a
+// nuestra copia; directo: había oído al puente; cancel: contestó antes de que saliera la copia;
+// noack: sin respuesta oída; overlap: la copia salió justo cuando contestaba al puente).
+// lt1_*/lt0_*: sorteo por mensaje, conversaciones reenviadas (1) o no (0).
+const TEST_KEYS = ['at_saved', 'at_direct', 'at_unclear', 'at_cancel', 'at_noack', 'at_overlap',
+    'lt1_msgs', 'lt1_tx', 'lt1_ok', 'lt0_msgs', 'lt0_tx', 'lt0_ok'];
+const HOUR_KEYS = [...EX_KEYS, ...TEST_KEYS];
 const ROLES = ['bridge' => 'Puente Tado', 'valve' => 'Válvula', 'thermostat' => 'Termostato', 'sensor' => 'Sensor', 'other' => 'Otro', 'unknown' => 'Sin identificar'];
 const ALERT_DEFAULTS = ['offline_min' => 5, 'no_rx_min' => 30, 'device_missing_h' => 3, 'temp_c' => 75, 'disk_pct' => 90];
 
@@ -89,8 +96,9 @@ function db(): PDO {
             'prev_mto' => 'INTEGER NOT NULL DEFAULT 0', 'prev_mfrom' => 'INTEGER NOT NULL DEFAULT 0'],
         'dev_hour' => ['called' => 'INTEGER NOT NULL DEFAULT 0', 'mto' => 'INTEGER NOT NULL DEFAULT 0', 'mfrom' => 'INTEGER NOT NULL DEFAULT 0']];
     // Conversaciones (mensaje + acuse) por aparato: bajada (del puente) y subida (al puente)
-    foreach (EX_KEYS as $k) { $add['devices']["prev_$k"] = 'INTEGER NOT NULL DEFAULT 0'; $add['dev_hour'][$k] = 'INTEGER NOT NULL DEFAULT 0'; }
+    foreach (HOUR_KEYS as $k) { $add['devices']["prev_$k"] = 'INTEGER NOT NULL DEFAULT 0'; $add['dev_hour'][$k] = 'INTEGER NOT NULL DEFAULT 0'; }
     $add['devices']['ack_q'] = 'REAL';
+    $add['devices']['lat_ms'] = 'REAL';   // cuánto tarda en contestar (fin del mensaje → fin de su respuesta)
     $add['dev_hour']['q_sum'] = 'REAL NOT NULL DEFAULT 0';
     $add['dev_hour']['q_n'] = 'INTEGER NOT NULL DEFAULT 0';
     foreach ($add as $t => $cols) {

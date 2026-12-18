@@ -21,6 +21,12 @@ EXCHANGE_WINDOW_S = 10.0
 #: Long Tado frames: 0x69 carries an (encrypted) message, 0x42 is the plain reply
 #: ``04 0d xx yy 35 0c 80 3f`` + CRC-16/KERMIT, with the same sequence byte (raw[2]).
 TADO_MSG, TADO_ACK = 0x69, 0x42
+#: Per-device counters of the two relay tests, exported as they are:
+#: at_*: what happened with each copy of a message (see relay/attribution.py);
+#: lt1_*/lt0_*: per-message lottery, messages relayed (1) or not (0): different
+#: messages, transmissions (repeats included) and messages answered.
+TEST_KEYS = ("at_saved", "at_direct", "at_unclear", "at_cancel", "at_noack", "at_overlap",
+             "lt1_msgs", "lt1_tx", "lt1_ok", "lt0_msgs", "lt0_tx", "lt0_ok")
 
 COUNTER_NAMES = (
     "rx_packets",      # complete packets read from the radio
@@ -34,6 +40,8 @@ COUNTER_NAMES = (
     "skipped_paused",
     "skipped_pan",
     "skipped_foreign",  # frame of another network (not the home PAN)
+    "skipped_lottery",  # lottery test: conversation drawn "not relayed"
+    "skipped_answered",  # copy dropped: the reply to the original was already heard
     "skipped_strong",
     "skipped_duty",
     "skipped_duty_calls",
@@ -78,6 +86,7 @@ class Device:
     up_msgs: int = 0
     up_tx: int = 0
     up_ok: int = 0
+    tests: Counter = field(default_factory=Counter)   # TEST_KEYS
     #: Byte 2 of the device's replies: might be how well it hears the bridge (unconfirmed).
     ack_q_avg: float | None = None
     ack_q_last: int | None = None
@@ -107,6 +116,7 @@ class Device:
             "rssi_last": self.rssi_last,
             "lqi_last": self.lqi_last,
             "pan": self.pan,
+            **{k: self.tests.get(k, 0) for k in TEST_KEYS},
         }
 
 
@@ -139,7 +149,9 @@ class RelayStats:
     #: open exchanges: (src, dst, seq) -> [first seen, transmissions, answered]
     _open: dict = field(default_factory=dict, repr=False)
     bridge: str | None = None   # the address that talks to everyone (long-frame form)
-    _peers: dict = field(default_factory=dict, repr=False)   # long frames: addr -> set of peers
+    _peers: dict = field(default_factory=dict, repr=False)
+    #: responder -> (median reply latency in ms, samples), from the ReplyTimer
+    latency_source: object = field(default=None, repr=False)   # long frames: addr -> set of peers
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     # ------------------------------------------------------------ counters
@@ -167,7 +179,7 @@ class RelayStats:
             if kind and rssi_dbm > -100:
                 self._foff.append(freq_off_hz)
             if kind and len(raw) > 12:
-                self._recent_long.append((round(time.time(), 2), round(rssi_dbm, 1), raw[:40].hex()))
+                self._recent_long.append((round(time.time(), 4), round(rssi_dbm, 1), raw[:40].hex()))
 
     def fcs_ratio(self) -> tuple[float | None, int]:
         with self._lock:
@@ -250,7 +262,7 @@ class RelayStats:
                 key = (src, dst, raw[2])
                 ex = self._open.get(key)
                 if ex is None:
-                    self._open[key] = [now, 1, False]
+                    self._open[key] = [now, 1, False, None]
                 else:
                     ex[1] += 1
             elif raw[0] == TADO_ACK and len(raw) >= 29 and raw[19:21] == b"\x04\x0d":
@@ -267,15 +279,37 @@ class RelayStats:
     def _close_old(self, now: float, force: bool = False) -> None:
         for key in [k for k, ex in self._open.items() if force or now - ex[0] > EXCHANGE_WINDOW_S]:
             src, dst, _ = key
-            first, tx, ok = self._open.pop(key)
+            first, tx, ok, arm = self._open.pop(key)
             if self.bridge is None:
                 continue
+            d = None
             if src == self.bridge and dst in self.devices:
                 d = self.devices[dst]
                 d.dn_msgs += 1; d.dn_tx += tx; d.dn_ok += ok
             elif dst == self.bridge and src in self.devices:
                 d = self.devices[src]
                 d.up_msgs += 1; d.up_tx += tx; d.up_ok += ok
+            if d is not None and arm is not None:
+                p = f"lt{int(arm)}_"
+                d.tests[p + "msgs"] += 1; d.tests[p + "tx"] += tx; d.tests[p + "ok"] += ok
+
+    def set_arm(self, key: tuple, arm: bool) -> None:
+        """Lottery: tag an open exchange (src, dst, seq) as relayed or not."""
+        with self._lock:
+            ex = self._open.get(key)
+            if ex is not None and ex[3] is None:
+                ex[3] = arm
+
+    def arm_of(self, key: tuple) -> bool | None:
+        with self._lock:
+            ex = self._open.get(key)
+            return None if ex is None else ex[3]
+
+    def note_test(self, addr: str | None, key: str) -> None:
+        with self._lock:
+            d = self.devices.get(addr) if addr else None
+            if d is not None:
+                d.tests[key] += 1
 
     def mark_relayed(self, frame: MACFrame) -> None:
         src = addr_str(frame.src_addr)
@@ -304,6 +338,7 @@ class RelayStats:
         with self._lock:
             self._close_old(now)
             c = {k: self.counters.get(k, 0) for k in COUNTER_NAMES}
+            lat = self.latency_source() if self.latency_source else {}
             uptime = now - self.started_at
             h, m, s = int(uptime // 3600), int(uptime % 3600 // 60), int(uptime % 60)
             return {
@@ -341,8 +376,8 @@ class RelayStats:
                 "pans": dict(self.pans.most_common(8)),
                 "home_pans": self.home_pans(),
                 "frame_types": dict(self.frame_types),
-                "devices": [d.to_dict() for d in
-                            sorted(self.devices.values(), key=lambda x: -x.last_seen)],
+                "devices": [{**d.to_dict(), "lat_ms": lat.get(d.addr, (None, 0))[0], "lat_n": lat.get(d.addr, (None, 0))[1]}
+                            for d in sorted(self.devices.values(), key=lambda x: -x.last_seen)],
                 "links": [{"src": k.split(">")[0], "dst": k.split(">")[1], "rx": v[0], "relayed": v[1]}
                           for k, v in sorted(self.links.items(), key=lambda kv: -kv[1][0])],
             }

@@ -57,7 +57,7 @@ const helpList = () => S.d?.relay?.settings?.help_addrs || [];
 const helped = d => d.role !== 'bridge' && helpList().includes(d.addr);
 // Conversaciones (mensaje + acuse en claro): % entregados y repeticiones por mensaje
 const exStats = (msgs, tx, ok) => msgs ? {pct: Math.round(100 * ok / msgs), rep: (tx - msgs) / msgs, n: msgs} : null;
-const exTxt = x => x ? `${x.pct} % contestados · ${nf(x.rep)} repeticiones por mensaje (${nf(x.n)} mensajes)` : '-';
+const exTxt = x => x ? `${x.pct} % contestados · ${nf(x.rep, 1)} repeticiones por mensaje (${nf(x.n)} mensajes)` : '-';
 const connTxt = d => d.conn_pct == null ? '' : `contesta ${d.conn_pct} % de las horas`;
 const rssiTxt = r => r == null ? '-' : nf(r) + ' dBm';
 const rssiQ = r => r == null ? '' : r > -70 ? 'excelente' : r > -82 ? 'buena' : r > -92 ? 'justa' : 'débil';
@@ -68,6 +68,8 @@ async function refresh() {
   if (!editing && !drag) renderMap();
   renderDevList();
   renderAB();
+  renderLot();
+  renderAttr();
   if (sel) renderDevPanel(false);
   renderNow();
   renderCfg();
@@ -194,7 +196,7 @@ function renderAB() {
       + `Ahora: <b>${hourNow % 2 ? 'sin relay' : 'con relay'}</b> hasta las ${new Date((hourNow + 1) * 3600000).toLocaleTimeString('es-ES', {timeStyle: 'short'})}. `
       : 'Terminada. ') + `Horas completas: ${h.on} con relay y ${h.off} sin relay.`;
   const ex = x => x ? exStats(x.dn_msgs, x.dn_tx, x.dn_ok) : null;
-  const cell = x => x ? `${x.pct} % · ${nf(x.rep)} rep.` : '-';
+  const cell = x => x ? `${x.pct} % · ${nf(x.rep, 1)} rep.` : '-';
   const rows = S.devices.filter(d => ab.devices[d.addr] && d.role !== 'bridge' && !d.hidden).map(d => {
     const on = ex(ab.devices[d.addr].on), off = ex(ab.devices[d.addr].off);
     const verdict = !on || !off || on.n < 20 || off.n < 20 ? '<span class="mut">faltan datos</span>'
@@ -206,6 +208,55 @@ function renderAB() {
     <div class="tablewrap"><table class="list"><tr><th>Aparato</th><th>Con relay</th><th>Sin relay</th><th></th></tr>${rows}</table></div>
     <p class="mut">Cada celda: % de mensajes del puente que el aparato contestó · repeticiones por mensaje (cuando no contesta, el puente lo repite). Si el relay ayuda, con relay sube el % y bajan las repeticiones. Hacen falta al menos 1–2 días para que sea fiable.
     En los aparatos lejos del relay el % no sirve: el relay no oye sus respuestas.</p>`;
+}
+
+// Dos pruebas a la vez confundirían los resultados: marcar una desmarca la otra.
+$('s_ab').addEventListener('change', () => { if ($('s_ab').checked) $('s_lot').checked = false; });
+$('s_lot').addEventListener('change', () => { if ($('s_lot').checked) $('s_ab').checked = false; });
+
+// Veredicto común a las dos comparaciones (con relay / sin relay)
+function verdict(on, off) {
+  if (!on || !off || on.n < 20 || off.n < 20) return '<span class="mut">faltan datos</span>';
+  if (off.rep - on.rep >= 0.1 || on.pct - off.pct >= 5) return '<span class="good">mejor con relay</span>';
+  if (on.rep - off.rep >= 0.1 || off.pct - on.pct >= 5) return '<span class="badc">peor con relay</span>';
+  return 'igual';
+}
+
+function renderLot() {
+  const lot = S.lot, card = $('lotcard');
+  card.classList.toggle('hide', !lot);
+  if (!lot) return;
+  const head = (lot.running ? `En marcha desde ${new Date(lot.from * 1000).toLocaleString('es-ES', {dateStyle: 'short', timeStyle: 'short'})}. `
+    : 'Terminado. ') + 'Cada conversación con un aparato (mensaje, repeticiones y respuestas) se sortea: la mitad se reenvían y la otra mitad no.';
+  const cell = x => x ? `${x.pct} % · ${nf(x.rep, 1)} rep. <span class="mut">(${nf(x.n)})</span>` : '-';
+  const rows = S.devices.filter(d => lot.devices[d.addr] && d.role !== 'bridge' && !d.hidden && !d.ghost).map(d => {
+    const x = lot.devices[d.addr];
+    const on = exStats(x.lt1_msgs, x.lt1_tx, x.lt1_ok), off = exStats(x.lt0_msgs, x.lt0_tx, x.lt0_ok);
+    return `<tr><td>${helped(d) ? '★ ' : ''}${esc(d.label)}</td><td class="n">${cell(on)}</td><td class="n">${cell(off)}</td><td>${verdict(on, off)}</td></tr>`;
+  }).join('') || '<tr><td colspan="4" class="mut">Aún no ha terminado ninguna conversación sorteada.</td></tr>';
+  $('lotbody').innerHTML = `<p class="mut">${head}</p>
+    <div class="tablewrap"><table class="list"><tr><th>Aparato</th><th>Reenviadas</th><th>No reenviadas</th><th></th></tr>${rows}</table></div>
+    <p class="mut">Cada celda: % de mensajes contestados · repeticiones por mensaje (número de mensajes). Solo entran los aparatos a los que ayuda el relay (★). Con unas horas ya se ve la tendencia; con 20 o más mensajes por lado da un veredicto.</p>`;
+}
+
+// ¿A quién contesta cada aparato? Por el momento de su respuesta se sabe si oyó al puente o nuestra copia.
+const attrOf = d => ({saved: d.at_saved_24h, direct: d.at_direct_24h, unclear: d.at_unclear_24h, cancel: d.at_cancel_24h,
+  noack: d.at_noack_24h, overlap: d.at_overlap_24h});
+function renderAttr() {
+  const devs = S.devices.filter(d => d.role !== 'bridge' && !d.hidden && !d.ghost && !d.foreign
+    && (d.lat_ms != null || Object.values(attrOf(d)).some(v => v > 0)));
+  const rows = devs.map(d => {
+    const a = attrOf(d), sent = a.saved + a.direct + a.unclear + a.noack;
+    return `<tr><td>${helped(d) ? '★ ' : ''}${esc(d.label)}</td><td class="n">${d.lat_ms == null ? '-' : nf(d.lat_ms, 1) + ' ms'}</td>
+      <td class="n"><b>${nf(a.saved)}</b></td><td class="n">${nf(a.direct)}</td><td class="n">${nf(a.cancel)}</td><td class="n">${nf(a.noack)}</td>
+      <td class="n">${nf(a.unclear)}</td><td class="n">${a.overlap ? '<span class="badc">' + nf(a.overlap) + '</span>' : '0'}${sent ? ' <span class="mut">de ' + nf(sent) + '</span>' : ''}</td></tr>`;
+  }).join('') || '<tr><td colspan="8" class="mut">Todavía sin datos: hacen falta unos minutos de tráfico.</td></tr>';
+  $('attrbody').innerHTML = `<div class="tablewrap"><table class="list"><tr><th>Aparato</th><th>Contesta en</th><th>Salvados</th><th>Sobraban</th>
+    <th>Cancelados</th><th>Sin respuesta</th><th>Dudosos</th><th>Encima de su respuesta</th></tr>${rows}</table></div>
+    <p class="mut">El aparato contesta siempre el mismo tiempo después de oír un mensaje («Contesta en»), y nuestra copia sale unos milisegundos después del original.
+    Por eso, el momento de su respuesta dice qué oyó: <b>Salvados</b> = contestó a nuestra copia (el relay entregó el mensaje);
+    <b>Sobraban</b> = ya había oído al puente; <b>Cancelados</b> = contestó antes de que saliera la copia y no se envió;
+    <b>Sin respuesta</b> = no se le oyó contestar tras la copia; <b>Encima de su respuesta</b> = nuestra copia salió justo cuando contestaría al puente y podría taparla.</p>`;
 }
 
 // ================================================================== MAPA
@@ -413,7 +464,7 @@ function renderDevList() {
       return `<tr data-a="${esc(d.addr)}"><td><span class="dot" style="--c:${st.c}"></span>${esc(d.label)}${d.mute ? ' 🔕' : ''}${d.hidden ? ' <span class="mut">(oculto)</span>' : ''}${d.ghost ? ' <span class="mut">(señal suelta)</span>' : ''}${d.foreign ? ' <span class="mut">· ajeno, red ' + esc(d.pan.toUpperCase()) + '</span>' : ''}</td>
         <td>${esc(S.roles[d.role] || d.role)}</td><td>${esc(ago(d.last_seen, now))}</td>
         <td>${d.role === 'bridge' || d.conn_pct == null ? '-' : esc(d.conn_pct + ' % (' + st.t + ')')}</td>
-        <td>${(x => d.role === 'bridge' || !x ? '-' : esc(x.pct + ' % · ' + nf(x.rep) + ' rep.'))(exStats(d.dn_msgs_24h, d.dn_tx_24h, d.dn_ok_24h))}</td><td>${esc(rssiTxt(d.rssi_avg))}</td>
+        <td>${(x => d.role === 'bridge' || !x ? '-' : esc(x.pct + ' % · ' + nf(x.rep, 1) + ' rep.'))(exStats(d.dn_msgs_24h, d.dn_tx_24h, d.dn_ok_24h))}</td><td>${esc(rssiTxt(d.rssi_avg))}</td>
         <td class="n">${nf(d.relayed_24h)}</td><td class="n">${nf(d.relayed_total)}</td></tr>`;
     }).join('') + (n => n && !$('showhidden').checked ? `<tr><td colspan="8" class="mut">${n} señal(es) suelta(s) oculta(s): aparatos sin nombre oídos menos de 3 veces. Si se repiten, aparecerán aquí.</td></tr>` : '')(S.devices.filter(d => d.ghost && !d.hidden).length)
     : '<tr><td class="mut">Ninguno todavía.</td></tr>';
@@ -474,7 +525,9 @@ async function renderDevPanel(loadChart) {
         <tr><td>Llamadas del puente (24 h / total)</td><td>${nf(d.called_24h)} / ${nf(d.to_total)}</td></tr>
         <tr><td>Última llamada del puente</td><td>${esc(d.last_to ? ago(d.last_to, now) : '-')}</td></tr>
         <tr><td>Conexión (24 h)</td><td>${d.conn_pct == null ? '-' : esc(connTxt(d) + ' en que lo llamó el puente (' + d.hours_called + ' h)')}</td></tr>
-        ${d.role === 'bridge' ? '' : `<tr><td>Mensajes del puente (24 h)</td><td>${esc(exTxt(exStats(d.dn_msgs_24h, d.dn_tx_24h, d.dn_ok_24h)))}</td></tr>
+        ${d.role === 'bridge' ? '' : `<tr><td>Contesta en</td><td>${d.lat_ms == null ? '-' : esc(nf(d.lat_ms, 1) + ' ms tras el mensaje')}</td></tr>
+        <tr><td>Copias del relay (24 h)</td><td>${esc((a => `${a.saved} salvados · ${a.direct} sobraban · ${a.cancel} cancelados · ${a.noack} sin respuesta`)(attrOf(d)))}</td></tr>
+        <tr><td>Mensajes del puente (24 h)</td><td>${esc(exTxt(exStats(d.dn_msgs_24h, d.dn_tx_24h, d.dn_ok_24h)))}</td></tr>
         <tr><td>Mensajes al puente (24 h)</td><td>${esc(exTxt(exStats(d.up_msgs_24h, d.up_tx_24h, d.up_ok_24h)))}</td></tr>
         <tr><td>Dato de sus acuses <span class="mut">(¿señal? sin confirmar)</span></td><td>${d.ack_q_24h == null ? '-' : nf(d.ack_q_24h)}</td></tr>`}
       </table>
@@ -610,6 +663,7 @@ function renderNow() {
     $('s_regen').checked = st.regen_bursts !== false;
     $('s_foreign').checked = st.isolate_foreign !== false;
     $('s_ab').checked = !!st.ab_test;
+    $('s_lot').checked = !!st.lottery_test;
     const hl = st.help_addrs || [];
     $('s_help').textContent = hl.length ? 'Solo para: ' + hl.map(a => (S.devices.find(x => x.addr === a)?.label) || a.toUpperCase()).join(', ')
       : 'A todos los aparatos. Para ayudar solo a algunos, márcalos con ★ en su ficha del mapa.';
@@ -669,6 +723,7 @@ $('s_save').onclick = async () => {
     regen_bursts: $('s_regen').checked,
     isolate_foreign: $('s_foreign').checked,
     ab_test: $('s_ab').checked,
+    lottery_test: $('s_lot').checked,
   };
   const id = await sendCmd('settings', args);
   $('s_msg').textContent = id ? 'Enviado: se aplica en menos de 30 s.' : '';
