@@ -53,6 +53,10 @@ class RelaySettings:
     #: Lottery test: for each conversation with a device (a message, its repeats
     #: and replies), draw whether to relay it, and compare both halves.
     lottery_test: bool = False
+    #: Stay silent on the first try of each message; help only when it is repeated
+    #: because nobody answered. Relaying first tries made the valves miss the
+    #: bridge (lottery of 2026-12-18/19: 86-93 % answered, against 97 % without).
+    retry_only: bool = False
     #: on: relay only frames with a valid checksum (chip CRC or 802.15.4 FCS).
     #: auto: require it once the traffic shows it carries one. off: relay all.
     fcs_mode: str = "on"
@@ -73,7 +77,7 @@ class RelaySettings:
         """Validate and apply *changes*; raise ValueError on bad input."""
         clean: dict = {}
         for k, v in changes.items():
-            if k in ("paused", "relay_acks", "duty_unlimited", "help_broadcasts", "regen_bursts", "ab_test", "isolate_foreign", "lottery_test"):
+            if k in ("paused", "relay_acks", "duty_unlimited", "help_broadcasts", "regen_bursts", "ab_test", "isolate_foreign", "lottery_test", "retry_only"):
                 if not isinstance(v, bool):
                     raise ValueError(f"{k} must be true/false")
                 clean[k] = v

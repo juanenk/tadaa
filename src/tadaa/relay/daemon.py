@@ -46,6 +46,12 @@ WAKE_MARGIN_S = 0.002
 #: less than ARM_GAP_S apart), at most ARM_MAX_S.
 ARM_GAP_S = 10.0
 ARM_MAX_S = 60.0
+#: The bridge repeats an unanswered message 2 and 3 s later (measured 2026-12-19).
+#: A frame seen again sooner than RETRY_MIN_S is not a new try.
+RETRY_MIN_S = 0.5
+RETRY_MAX_S = 5.0
+#: A message heard this soon after our burst's target time belongs to that burst.
+BURST_MSG_S = 0.05
 
 
 def ab_off_hour(t: float) -> bool:
@@ -71,6 +77,17 @@ def reply_key(raw: bytes, frame: MACFrame) -> tuple | None:
         return None
     src, dst = addr_str(frame.src_addr), addr_str(frame.dest_addr)
     return (dst, src, raw[2]) if src and dst else None
+
+
+class _Try:
+    """A message being followed to know whether it is repeated."""
+
+    __slots__ = ("last", "count", "answered")
+
+    def __init__(self, at: float) -> None:
+        self.last = at          # last time it was heard
+        self.count = 1          # times heard
+        self.answered = False
 
 
 class _Burst:
@@ -135,6 +152,7 @@ class RelayDaemon:
         self._timer = ReplyTimer(on_outcome=lambda peer, o: self.stats.note_test(peer, "at_" + o))
         self.stats.latency_source = self._timer.latency_info
         self._arms: dict[str, list] = {}
+        self._tries: dict[tuple, _Try] = {}
         self._bridge_short: str | None = None
         self._rng = random.Random()
         self._running = False
@@ -191,17 +209,27 @@ class RelayDaemon:
             st.track(frame, rssi_dbm, lqi, now_wall)
         s = self.settings
         mkey = msg_key(raw, frame) if ok else None
+        rkey = reply_key(raw, frame) if ok else None
+        retry: tuple | None = None    # the unanswered message this frame tries again
         if ok:
             if is_tado_call(raw):
                 self._bridge_short = addr_str(frame.src_addr)
+                retry = self._waiting_for(addr_str(frame.dest_addr), rx_at)
             elif mkey is not None:
                 self._timer.on_msg(mkey, rx_at, self._peer(mkey[0], mkey[1]))
-            else:
-                rkey = reply_key(raw, frame)
-                if rkey is not None and self._timer.on_reply(rkey, rx_at):
+                if self._note_try(mkey, rx_at):
+                    retry = mkey
+            elif rkey is not None:
+                if rkey in self._tries:
+                    self._tries[rkey].answered = True
+                if self._timer.on_reply(rkey, rx_at):
                     self._drop_copy(rkey)
+        # Our burst told the valve to listen for our copy, so the copy must follow.
+        promised = mkey is not None and self._promised(mkey[1], rx_at)
 
-        if self._dedup.is_duplicate(raw):
+        # A repeated message is identical to the first one, and so may be its calls:
+        # dropping it as a duplicate would leave the valve waiting for our copy.
+        if self._dedup.is_duplicate(raw) and retry is None and not promised:
             st.inc("duplicates")
             return "duplicate"
         if s.paused:
@@ -229,13 +257,23 @@ class RelayDaemon:
             elif src not in s.help_addrs and dst not in s.help_addrs:
                 st.inc("skipped_other")
                 return "other"
+        if s.retry_only and self._config.sync_mode == 3:
+            # Replies are only relayed for messages that had to be repeated.
+            again = rkey is not None and rkey in self._tries and self._tries[rkey].count > 1
+            if retry is None and not promised and not again:
+                st.inc("skipped_first")
+                return "first_try"
         if s.lottery_test:
-            arm = self.stats.arm_of(mkey) if mkey else None
+            # With retry_only, only repeated messages enter the draw. They are tagged
+            # at the first call of the retry, before our burst can deafen the relay.
+            tag = retry if s.retry_only else mkey
+            known = tag or mkey or (rkey if s.retry_only else None)
+            arm = self.stats.arm_of(known) if known else None
             if arm is None:
                 peer = self._peer(addr_str(frame.src_addr), addr_str(frame.dest_addr))
                 arm = self._arm(peer, rx_at) if peer else None
-            if arm is not None and mkey:
-                self.stats.set_arm(mkey, arm)
+            if arm is not None and tag:
+                self.stats.set_arm(tag, arm)
             if arm is False:
                 st.inc("skipped_lottery")
                 return "lottery_off"
@@ -268,9 +306,7 @@ class RelayDaemon:
             return "queued"
         # The message that follows a re-created burst goes out after the shortest
         # delay, so it arrives when our countdown told the valve to listen.
-        lb = self._last_burst
-        if (lb is not None and lb.target is not None and addr_str(frame.dest_addr) == lb.target
-                and 0 <= now - lb.msg_at < 0.05):
+        if self._promised(addr_str(frame.dest_addr), now):
             due = now + self.JITTER_MIN_S
         else:
             due = now + random.uniform(self.JITTER_MIN_S, self.JITTER_MAX_S)
@@ -278,6 +314,36 @@ class RelayDaemon:
         if mkey is not None:
             self._timer.on_queued(mkey)
         return "queued"
+
+    # ------------------------------------------------------------------
+    # Retries
+    # ------------------------------------------------------------------
+
+    def _note_try(self, key: tuple, now: float) -> bool:
+        """Follow a message; True if it is a repeat of one nobody answered."""
+        for k in [k for k, t in self._tries.items() if now - t.last > RETRY_MAX_S]:
+            del self._tries[k]
+        t = self._tries.get(key)
+        if t is None:
+            self._tries[key] = _Try(now)
+            return False
+        if now - t.last < RETRY_MIN_S:
+            return False
+        t.count += 1
+        t.last = now
+        return t.count > 1 and not t.answered
+
+    def _waiting_for(self, dst: str | None, now: float) -> tuple | None:
+        """The last unanswered message to *dst*: a call to it now announces its repeat."""
+        found = [(t.last, k) for k, t in self._tries.items()
+                 if k[1] == dst and not t.answered and RETRY_MIN_S <= now - t.last <= RETRY_MAX_S]
+        return max(found)[1] if found else None
+
+    def _promised(self, dst: str | None, now: float) -> bool:
+        """Our last burst announced a message to *dst* for about now."""
+        lb = self._last_burst
+        return (lb is not None and lb.sent > 0 and lb.target is not None and lb.target == dst
+                and 0 <= now - lb.msg_at < BURST_MSG_S)
 
     # ------------------------------------------------------------------
     # Relay tests

@@ -69,6 +69,9 @@ class ReplyTimer:
     def on_msg(self, key: tuple, end: float, peer: str | None) -> None:
         """An encrypted message was received (a repeat starts a new attempt)."""
         self.expire(end)
+        old = self._msgs.get(key)
+        if old is not None and not old.done and old.copy is not None:
+            self.on_outcome(old.peer, "noack")     # repeated: nobody answered that copy
         self._msgs[key] = _Msg(end, peer, key[1])
 
     def on_queued(self, key: tuple) -> None:

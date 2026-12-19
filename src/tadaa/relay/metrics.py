@@ -42,6 +42,7 @@ COUNTER_NAMES = (
     "skipped_foreign",  # frame of another network (not the home PAN)
     "skipped_lottery",  # lottery test: conversation drawn "not relayed"
     "skipped_answered",  # copy dropped: the reply to the original was already heard
+    "skipped_first",   # retry_only: first try of a message, left to the bridge
     "skipped_strong",
     "skipped_duty",
     "skipped_duty_calls",

@@ -217,8 +217,10 @@ $('s_lot').addEventListener('change', () => { if ($('s_lot').checked) $('s_ab').
 // Veredicto común a las dos comparaciones (con relay / sin relay)
 function verdict(on, off) {
   if (!on || !off || on.n < 20 || off.n < 20) return '<span class="mut">faltan datos</span>';
-  if (off.rep - on.rep >= 0.1 || on.pct - off.pct >= 5) return '<span class="good">mejor con relay</span>';
-  if (on.rep - off.rep >= 0.1 || off.pct - on.pct >= 5) return '<span class="badc">peor con relay</span>';
+  const better = off.rep - on.rep >= 0.1 || on.pct - off.pct >= 5, worse = on.rep - off.rep >= 0.1 || off.pct - on.pct >= 5;
+  if (better && worse) return '<span class="warnc">contradictorio</span>';
+  if (better) return '<span class="good">mejor con relay</span>';
+  if (worse) return '<span class="badc">peor con relay</span>';
   return 'igual';
 }
 
@@ -227,7 +229,8 @@ function renderLot() {
   card.classList.toggle('hide', !lot);
   if (!lot) return;
   const head = (lot.running ? `En marcha desde ${new Date(lot.from * 1000).toLocaleString('es-ES', {dateStyle: 'short', timeStyle: 'short'})}. `
-    : 'Terminado. ') + 'Cada conversación con un aparato (mensaje, repeticiones y respuestas) se sortea: la mitad se reenvían y la otra mitad no.';
+    : 'Terminado. ') + 'Cada conversación con un aparato (mensaje, repeticiones y respuestas) se sortea: la mitad se reenvían y la otra mitad no.'
+    + (S.d?.relay?.settings?.retry_only ? ' Con «Solo repeticiones», únicamente entran los mensajes que el puente tuvo que repetir.' : '');
   const cell = x => x ? `${x.pct} % · ${nf(x.rep, 1)} rep. <span class="mut">(${nf(x.n)})</span>` : '-';
   const rows = S.devices.filter(d => lot.devices[d.addr] && d.role !== 'bridge' && !d.hidden && !d.ghost).map(d => {
     const x = lot.devices[d.addr];
@@ -254,7 +257,7 @@ function renderAttr() {
   $('attrbody').innerHTML = `<div class="tablewrap"><table class="list"><tr><th>Aparato</th><th>Contesta en</th><th>Salvados</th><th>Sobraban</th>
     <th>Cancelados</th><th>Sin respuesta</th><th>Dudosos</th><th>Encima de su respuesta</th></tr>${rows}</table></div>
     <p class="mut">El aparato contesta siempre el mismo tiempo después de oír un mensaje («Contesta en»), y nuestra copia sale unos milisegundos después del original.
-    Por eso, el momento de su respuesta dice qué oyó: <b>Salvados</b> = contestó a nuestra copia (el relay entregó el mensaje);
+    Por eso, el momento de su respuesta dice qué oyó: <b>Salvados</b> = contestó a nuestra copia (no prueba que sin ella se hubiera perdido: eso lo dice el sorteo);
     <b>Sobraban</b> = ya había oído al puente; <b>Cancelados</b> = contestó antes de que saliera la copia y no se envió;
     <b>Sin respuesta</b> = no se le oyó contestar tras la copia; <b>Encima de su respuesta</b> = nuestra copia salió justo cuando contestaría al puente y podría taparla.</p>`;
 }
@@ -664,6 +667,7 @@ function renderNow() {
     $('s_foreign').checked = st.isolate_foreign !== false;
     $('s_ab').checked = !!st.ab_test;
     $('s_lot').checked = !!st.lottery_test;
+    $('s_retry').checked = !!st.retry_only;
     const hl = st.help_addrs || [];
     $('s_help').textContent = hl.length ? 'Solo para: ' + hl.map(a => (S.devices.find(x => x.addr === a)?.label) || a.toUpperCase()).join(', ')
       : 'A todos los aparatos. Para ayudar solo a algunos, márcalos con ★ en su ficha del mapa.';
@@ -724,6 +728,7 @@ $('s_save').onclick = async () => {
     isolate_foreign: $('s_foreign').checked,
     ab_test: $('s_ab').checked,
     lottery_test: $('s_lot').checked,
+    retry_only: $('s_retry').checked,
   };
   const id = await sendCmd('settings', args);
   $('s_msg').textContent = id ? 'Enviado: se aplica en menos de 30 s.' : '';

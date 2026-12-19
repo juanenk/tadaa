@@ -4,7 +4,7 @@ import pytest
 
 from tadaa.relay.attribution import ReplyTimer
 
-from test_radio_sim import _ack, _long, _tado_daemon, env, run_until  # noqa: F401  (fixture)
+from test_radio_sim import _ack, _call, _long, _tado_daemon, env, run_until  # noqa: F401  (fixture)
 
 LAT = 0.0085   # reply end - message end, as measured on a valve
 
@@ -142,3 +142,81 @@ def test_lottery_relays_some_conversations_and_counts_both_halves(env):
     dev = next(x for x in d.stats.to_dict()["devices"] if x["addr"] == "3924")
     assert (dev["lt1_msgs"], dev["lt1_tx"], dev["lt1_ok"]) == (1, 1, 1)
     assert (dev["lt0_msgs"], dev["lt0_tx"], dev["lt0_ok"]) == (1, 2, 0)
+
+
+def test_copy_unanswered_before_a_quick_repeat_is_noack():
+    t, out = _timer()
+    k = ("a9eb", "3924", 1)
+    t.on_msg(k, 100.0, "3924"); t.on_queued(k); t.on_copy(k, 100.008, 100.016)
+    t.on_msg(k, 100.05, "3924")
+    assert out == [("3924", "noack")]
+
+
+# ------------------------------------------------------------------ retries
+MSG = bytes.fromhex("69ec632439853107c51b00eba9713107c51b00") + bytes(24)
+
+
+def _try(d, sim, clock, count=248, msg=MSG):
+    """One try of the bridge: calls, then the message. Returns (calls, copies) we sent."""
+    a = len(sim.sent)
+    d.process_packet(_call(count), -80.0, crc_ok=True)
+    if d._burst is not None:
+        run_until(clock, d._send_due, lambda: d._burst is None, limit_s=0.2)
+    else:
+        clock.sleep(0.08)
+    b = len(sim.sent)
+    clock.sleep(0.010)
+    out = d.process_packet(msg, -80.0, crc_ok=True)
+    if d._pending:
+        run_until(clock, d._send_due, lambda: not d._pending, limit_s=0.2)
+    return b - a, len(sim.sent) - b, out
+
+
+def test_repeated_message_is_copied_after_its_burst(env):
+    """It is identical to the first try: it must not be dropped as a duplicate."""
+    clock, sim, drv = env
+    d = _tado_daemon(drv, help_addrs=["3924"])
+    assert _try(d, sim, clock)[1] == 1
+    clock.sleep(2.9)
+    calls, copies, _ = _try(d, sim, clock)      # same calls and message as before
+    assert calls > 5 and copies == 1
+
+
+def test_retry_only_stays_silent_until_the_bridge_repeats(env):
+    clock, sim, drv = env
+    d = _tado_daemon(drv, help_addrs=["3924"], retry_only=True)
+    assert _try(d, sim, clock) == (0, 0, "first_try")
+    clock.sleep(2.9)
+    calls, copies, _ = _try(d, sim, clock)
+    assert calls > 5 and copies == 1
+    reply = _ack(0x63, "a9eb", "3924")
+    assert d.process_packet(reply, -80.0, crc_ok=True) == "queued"   # and its reply
+
+
+def test_retry_only_ignores_answered_messages(env):
+    clock, sim, drv = env
+    d = _tado_daemon(drv, help_addrs=["3924"], retry_only=True)
+    _try(d, sim, clock)
+    assert d.process_packet(_ack(0x63, "a9eb", "3924"), -80.0, crc_ok=True) == "first_try"
+    clock.sleep(2.9)
+    other = bytes([MSG[0], MSG[1], 0x64]) + MSG[3:]
+    assert _try(d, sim, clock, msg=other) == (0, 0, "first_try")
+
+
+def test_retry_only_lottery_counts_only_repeated_messages(env):
+    clock, sim, drv = env
+    d = _tado_daemon(drv, help_addrs=["3924"], retry_only=True, lottery_test=True)
+    for v in ("3930", "fc83"):                       # so the bridge is known
+        d.process_packet(_ack(1, "a9eb", v), -80.0, crc_ok=True)
+    for draw, seq, sent in ((0.9, 0x63, 0), (0.1, 0x70, 1)):
+        d._rng = type("R", (), {"random": lambda self, x=draw: x})()
+        m = bytes([MSG[0], MSG[1], seq]) + MSG[3:]
+        _try(d, sim, clock, msg=m)
+        clock.sleep(2.9)
+        calls, copies, _ = _try(d, sim, clock, msg=m)
+        assert copies == sent and (calls > 0) == bool(sent)
+        clock.sleep(30)
+    _try(d, sim, clock, msg=bytes([MSG[0], MSG[1], 0x80]) + MSG[3:])   # not repeated
+    d.stats._close_old(0, force=True)
+    t = d.stats.devices["3924"].tests
+    assert (t["lt1_msgs"], t["lt1_tx"], t["lt0_msgs"], t["lt0_tx"]) == (1, 2, 1, 2)
