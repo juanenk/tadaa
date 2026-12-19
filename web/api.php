@@ -292,8 +292,6 @@ function ab_summary(): ?array {
     return ['running' => $running, 'from' => $from, 'to' => $to, 'hours' => $hours, 'devices' => $dev];
 }
 
-const LOT_KEYS = ['lt1_msgs', 'lt1_tx', 'lt1_ok', 'lt0_msgs', 'lt0_tx', 'lt0_ok'];
-
 function lot_sums(int $from, int $to): array {
     $st = db()->prepare('SELECT d.addr, ' . implode(', ', array_map(fn($k) => "sum(h.$k) $k", LOT_KEYS)) . "
         FROM dev_hour h JOIN devices d ON d.addr = h.addr WHERE d.role != 'bridge' AND h.ts >= ? AND h.ts <= ? GROUP BY d.addr");

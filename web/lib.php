@@ -24,6 +24,7 @@ const EX_KEYS = ['dn_msgs', 'dn_tx', 'dn_ok', 'up_msgs', 'up_tx', 'up_ok'];
 // nuestra copia; directo: había oído al puente; cancel: contestó antes de que saliera la copia;
 // noack: sin respuesta oída; overlap: la copia salió justo cuando contestaba al puente).
 // lt1_*/lt0_*: sorteo por mensaje, conversaciones reenviadas (1) o no (0).
+const LOT_KEYS = ['lt1_msgs', 'lt1_tx', 'lt1_ok', 'lt0_msgs', 'lt0_tx', 'lt0_ok'];
 const TEST_KEYS = ['at_saved', 'at_direct', 'at_unclear', 'at_cancel', 'at_noack', 'at_overlap',
     'lt1_msgs', 'lt1_tx', 'lt1_ok', 'lt0_msgs', 'lt0_tx', 'lt0_ok'];
 const HOUR_KEYS = [...EX_KEYS, ...TEST_KEYS];
