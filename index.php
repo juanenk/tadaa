@@ -166,6 +166,7 @@ page_head('Panel', csrf_token()); ?>
       <label>Reiniciar la radio si no oye nada en (min)<input type="number" id="s_reinit" min="1" max="1440" step="1"></label>
       <label class="inline"><input type="checkbox" id="s_acks"> Reenviar también los ACK</label>
       <div><b>Reenvío:</b> <span id="s_help" class="mut"></span></div>
+      <label class="inline"><input type="checkbox" id="s_retry"> <b>Solo repeticiones:</b> no tocar el primer intento del puente y ayudar solo cuando repite un mensaje porque nadie contestó</label>
       <label class="inline"><input type="checkbox" id="s_ab"> <b>Prueba A/B:</b> reenviar solo en las horas pares y escuchar sin reenviar en las impares, para comparar</label>
       <label class="inline"><input type="checkbox" id="s_lot"> <b>Sorteo por mensaje:</b> reenviar la mitad de las conversaciones, elegidas al azar, para comparar (más rápido y justo que por horas)</label>
       <label class="inline"><input type="checkbox" id="s_foreign"> Aislar aparatos ajenos a Tado: no reenviar nada de otras redes (vecinos, alarmas, timbres…)</label>

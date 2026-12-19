@@ -93,7 +93,7 @@ function ingest(array $s): never {
         $delta['dup'] = $dv('duplicates');
         $delta['invalid'] = $dv('rx_invalid') + $dv('rx_fcs_bad');
         $delta['skipped'] = $dv('skipped_paused') + $dv('skipped_pan') + $dv('skipped_strong') + $dv('skipped_duty') + $dv('skipped_duty_calls') + $dv('skipped_other') + $dv('skipped_ack') + $dv('skipped_stale') + $dv('skipped_late_call') + $dv('skipped_foreign')
-            + $dv('skipped_lottery') + $dv('skipped_answered');
+            + $dv('skipped_lottery') + $dv('skipped_answered') + $dv('skipped_first');
         $delta['lost'] = $dv('rx_overflow') + $dv('rx_timeout') + $dv('rx_bad_length') + $dv('tx_errors');
         $delta['recoveries'] = $dv('recoveries') + $dv('reinits');
         $delta['errors'] = $dv('errors');
@@ -171,7 +171,7 @@ function ingest_devices(array $r, int $started, int $now): void {
     if (!$ab && $since) { kv_set('ab_last', [$since, $now]); db()->prepare('DELETE FROM kv WHERE k = ?')->execute(['ab_since']); add_event('Prueba A/B terminada', 'info', $now); }
     $lot = !empty($r['settings']['lottery_test']);
     $lsince = kv_get('lot_since');
-    if ($lot && !$lsince) { kv_set('lot_since', $now); add_event('Sorteo por mensaje iniciado: el relay reenvía la mitad de las conversaciones, elegidas al azar', 'info', $now); }
+    if ($lot && !$lsince) { kv_set('lot_base', lot_sums(intdiv($now, 3600) * 3600, $now)); kv_set('lot_since', $now); add_event('Sorteo por mensaje iniciado: el relay reenvía la mitad de las conversaciones, elegidas al azar', 'info', $now); }
     if (!$lot && $lsince) { kv_set('lot_last', [$lsince, $now]); db()->prepare('DELETE FROM kv WHERE k = ?')->execute(['lot_since']); add_event('Sorteo por mensaje terminado', 'info', $now); }
     $get = $pdo->prepare('SELECT * FROM devices WHERE addr = ?');
     $home = home_pans($r);
@@ -292,20 +292,29 @@ function ab_summary(): ?array {
     return ['running' => $running, 'from' => $from, 'to' => $to, 'hours' => $hours, 'devices' => $dev];
 }
 
+const LOT_KEYS = ['lt1_msgs', 'lt1_tx', 'lt1_ok', 'lt0_msgs', 'lt0_tx', 'lt0_ok'];
+
+function lot_sums(int $from, int $to): array {
+    $st = db()->prepare('SELECT d.addr, ' . implode(', ', array_map(fn($k) => "sum(h.$k) $k", LOT_KEYS)) . "
+        FROM dev_hour h JOIN devices d ON d.addr = h.addr WHERE d.role != 'bridge' AND h.ts >= ? AND h.ts <= ? GROUP BY d.addr");
+    $st->execute([$from, $to]);
+    $out = [];
+    foreach ($st as $r) foreach (LOT_KEYS as $k) $out[$r['addr']][$k] = (int)$r[$k];
+    return $out;
+}
+
 // Sorteo por mensaje: suma de las conversaciones reenviadas (lt1) y no reenviadas (lt0) desde que empezó.
 function lot_summary(): ?array {
     $since = kv_get('lot_since');
     if ($since) { $from = (int)$since; $to = time(); $running = true; }
     elseif ($last = kv_get('lot_last')) { [$from, $to] = array_map('intval', $last); $running = false; }
     else return null;
-    $keys = ['lt1_msgs', 'lt1_tx', 'lt1_ok', 'lt0_msgs', 'lt0_tx', 'lt0_ok'];
-    $st = db()->prepare('SELECT d.addr, ' . implode(', ', array_map(fn($k) => "sum(h.$k) $k", $keys)) . "
-        FROM dev_hour h JOIN devices d ON d.addr = h.addr WHERE d.role != 'bridge' AND h.ts >= ? AND h.ts <= ? GROUP BY d.addr");
-    $st->execute([intdiv($from, 3600) * 3600, $to]);
+    // Los datos van por horas: se resta lo que ya había en la hora en que empezó (de un sorteo anterior).
+    $base = kv_get('lot_base') ?: [];
     $dev = [];
-    foreach ($st as $r) {
-        if ((int)$r['lt1_msgs'] + (int)$r['lt0_msgs'] === 0) continue;
-        foreach ($keys as $k) $dev[$r['addr']][$k] = (int)$r[$k];
+    foreach (lot_sums(intdiv($from, 3600) * 3600, $to) as $addr => $r) {
+        foreach (LOT_KEYS as $k) $r[$k] = max(0, $r[$k] - (int)($base[$addr][$k] ?? 0));
+        if ($r['lt1_msgs'] + $r['lt0_msgs'] > 0) $dev[$addr] = $r;
     }
     return ['running' => $running, 'from' => $from, 'to' => $to, 'devices' => $dev];
 }
