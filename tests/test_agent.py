@@ -74,3 +74,24 @@ def test_config_requires_https(tmp_path):
         agent.load_config(str(p))
     p.write_text(json.dumps({"url": "https://example.com/api.php", "token": "t", "interval_s": 1}))
     assert agent.load_config(str(p))["interval_s"] == 10
+
+
+def test_previous_boot_log_leaves_out_shutdown_steps(monkeypatch):
+    log = "\n".join([
+        "2026-12-22T15:24:00+01:00 tado-relay tadaa-red: sin conexión (router: no responde)",
+        "2026-12-22T15:39:00+01:00 tado-relay tadaa-red: 15 min sin ver el router: reinicio la Raspberry",
+    ] + [f"2026-12-22T15:39:29+01:00 tado-relay systemd[1]: Stopped unit{i}.service - Unit {i}." for i in range(600)]
+      + ["2026-12-22T15:39:31+01:00 tado-relay systemd-journald[297]: Journal stopped"])
+    calls = []
+    monkeypatch.setattr(agent, "_run", lambda cmd, timeout=30, keep=0: (calls.append(cmd), (0, log[-keep:]))[1])
+    ack, _ = agent.execute({"id": 1, "type": "logs", "args": {"lines": 150, "unit": "previous"}}, {})
+    assert ack["ok"] and "-b" in calls[0]
+    assert "reinicio la Raspberry" in ack["output"] and "Stopped" not in ack["output"]
+
+
+def test_network_watchdog_log(monkeypatch):
+    calls = []
+    monkeypatch.setattr(agent, "_run", lambda cmd, timeout=30, keep=0: (calls.append(cmd), (0, "-- No entries --"))[1])
+    ack, _ = agent.execute({"id": 2, "type": "logs", "args": {"unit": "red"}}, {})
+    assert ack["ok"] and calls[0][:3] == ["journalctl", "-t", "tadaa-red"]
+    assert "not failed" in ack["output"]

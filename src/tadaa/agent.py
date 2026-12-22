@@ -22,6 +22,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import platform
 import shutil
 import socket
@@ -46,14 +47,18 @@ DEFAULTS = {
     "repo_dir": "/opt/tadaa",
 }
 MAX_OUTPUT = 20_000
+# Routine lines of an orderly shutdown, left out of the previous boot's log.
+_SHUTDOWN_NOISE = re.compile(
+    r"systemd(?:\[\d+\])?: .*(?:Stopp(?:ed|ing)|Closed|Removed|Deactivated|Consumed|Unmount(?:ed|ing)|Deactivating"
+    r"|Reached target|Finished|Unset automount)|wireplumber\[|systemd-shutdown|systemd-journald|kernel: zram")
 
 
 # ---------------------------------------------------------------- helpers
-def _run(cmd: list[str], timeout: float = 30) -> tuple[int, str]:
+def _run(cmd: list[str], timeout: float = 30, keep: int = MAX_OUTPUT) -> tuple[int, str]:
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         out = (p.stdout + p.stderr).strip()
-        return p.returncode, out[-MAX_OUTPUT:]
+        return p.returncode, out[-keep:]
     except FileNotFoundError:
         return 127, f"{cmd[0]}: not found"
     except subprocess.TimeoutExpired:
@@ -250,10 +255,20 @@ def execute(cmd: dict, cfg: dict) -> tuple[dict, str | None]:
         n = max(10, min(int(args.get("lines", 100)), 500))
         if args.get("unit") == "previous":
             # Whole system, end of the previous boot: what happened before a hang or reboot.
-            rc, output = _run(["journalctl", "-b", "-1", "-n", str(n), "--no-pager", "-o", "short-iso"], timeout=30)
+            # The routine shutdown steps are left out: they would push out what caused it.
+            rc, output = _run(["journalctl", "-b", "-1", "-n", "3000", "--no-pager", "-o", "short-iso"],
+                              timeout=30, keep=2_000_000)
             if rc != 0 and not output.strip():
                 output = "No previous boot in the journal (it is kept only once the journal is persistent)."
-            ok, msg = rc == 0, f"last {n} lines of the previous boot"
+            else:
+                output = "\n".join([ln for ln in output.splitlines() if not _SHUTDOWN_NOISE.search(ln)][-n:])
+            ok, msg = rc == 0, f"last {n} lines of the previous boot (routine shutdown steps left out)"
+        elif args.get("unit") == "red":
+            # What the network watchdog (deploy/vigilante-red.sh) did, across reboots.
+            rc, output = _run(["journalctl", "-t", "tadaa-red", "-n", str(n), "--no-pager", "-o", "short-iso"], timeout=20)
+            if rc == 0 and (not output.strip() or "-- No entries --" in output):
+                output = "The network watchdog has not logged anything: the connection has not failed."
+            ok, msg = rc == 0, f"last {n} lines of the network watchdog"
         else:
             unit = cfg["service"] if args.get("unit") != "agent" else "tadaa-agent"
             rc, output = _run(["journalctl", "-u", unit, "-n", str(n), "--no-pager", "-o", "short-iso"], timeout=20)

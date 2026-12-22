@@ -146,6 +146,7 @@ page_head('Panel', csrf_token()); ?>
       <button class="btn sec" id="pausebtn">Pausar reenvío</button>
       <button class="btn sec" data-cmd="logs">Ver registro</button>
       <button class="btn sec" data-cmd="logs" data-unit="previous" title="Lo último que pasó antes del último reinicio">Registro anterior</button>
+      <button class="btn sec" data-cmd="logs" data-unit="red" title="Cortes de WiFi o internet y qué hizo el vigilante de red (reiniciar la WiFi o la Raspberry)">Registro de red</button>
       <button class="btn sec" data-cmd="ping">Comprobar conexión</button>
       <button class="btn sec" data-cmd="update">Actualizar software</button>
       <button class="btn bad" data-cmd="reboot">Reiniciar Raspberry</button>
