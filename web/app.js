@@ -265,9 +265,11 @@ function renderAttr() {
 // ================================================================== MAPA
 const W = 1000, H = 640, RELAY_DEF = [420, 320];
 
+// Sin nombre y señal suelta o de otra red (vecinos o tramas con errores): no se muestran salvo con «Mostrar ocultos».
+const stray = d => !d.hidden && (d.ghost || (d.foreign && !d.name));
+
 function visibleDevices() {
-  // Las señales sueltas (vistas 1–2 veces, sin nombre) no se muestran: no merece la pena.
-  return S.devices.filter(d => !(d.hidden || d.ghost) || $('showhidden').checked);
+  return S.devices.filter(d => !(d.hidden || stray(d)) || $('showhidden').checked);
 }
 
 function defaultLayout(devs, relayPos) {
@@ -469,7 +471,7 @@ function renderDevList() {
         <td>${d.role === 'bridge' || d.conn_pct == null ? '-' : esc(d.conn_pct + ' % (' + st.t + ')')}</td>
         <td>${(x => d.role === 'bridge' || !x ? '-' : esc(x.pct + ' % · ' + nf(x.rep, 1) + ' rep.'))(exStats(d.dn_msgs_24h, d.dn_tx_24h, d.dn_ok_24h))}</td><td>${esc(rssiTxt(d.rssi_avg))}</td>
         <td class="n">${nf(d.relayed_24h)}</td><td class="n">${nf(d.relayed_total)}</td></tr>`;
-    }).join('') + (n => n && !$('showhidden').checked ? `<tr><td colspan="8" class="mut">${n} señal(es) suelta(s) oculta(s): aparatos sin nombre oídos menos de 3 veces. Si se repiten, aparecerán aquí.</td></tr>` : '')(S.devices.filter(d => d.ghost && !d.hidden).length)
+    }).join('') + (n => n && !$('showhidden').checked ? `<tr><td colspan="8" class="mut">${n} aparato(s) sin nombre oculto(s): de otras redes (vecinos o tramas que llegaron con errores) o casi nunca oídos. «Mostrar ocultos» los enseña; si uno ajeno te interesa, ponle nombre y se quedará a la vista.</td></tr>` : '')(S.devices.filter(stray).length)
     : '<tr><td class="mut">Ninguno todavía.</td></tr>';
   $('devlist').querySelectorAll('tr[data-a]').forEach(tr => tr.onclick = () => { selectDevice(tr.dataset.a); $('devpanel').scrollIntoView({behavior: 'smooth', block: 'nearest'}); });
 }
@@ -509,7 +511,7 @@ async function renderDevPanel(loadChart) {
     ${d.foreign ? `<p class="note">Este aparato <b>no es de tu instalación Tado</b>: emite en otra red (${esc(d.pan.toUpperCase())}; la tuya es ${esc((S.home_pans || []).join('/').toUpperCase() || '-')}).
       ${S.d?.relay?.settings?.isolate_foreign === false ? 'El aislamiento está desactivado en Ajustes, así que el relay sí reenvía sus mensajes.' : 'El relay está aislándolo: no reenvía nada suyo.'}
       Suele ser de un vecino o de otro aparato de 868 MHz (alarma, timbre, mando, enchufe). La señal y las horas a las que se le oye ayudan a saber qué es; puedes ponerle nombre y ocultarlo.</p>` : ''}
-    ${d.ghost ? '<p class="mut">Señal suelta: solo se ha oído ' + (d.rx_total + d.to_total) + ' vez/veces. Se mostrará sola si vuelve a aparecer.</p>' : ''}
+    ${d.ghost ? '<p class="mut">Señal suelta: ' + (+d.rx_total ? 'solo se ha oído ' + (d.rx_total + d.to_total) + ' vez/veces' : 'nunca se le ha oído emitir, solo aparece como destino de tramas que seguramente llegaron con errores') + '. No se muestra en el mapa.</p>' : ''}
     <label class="inline"><input type="checkbox" id="dh" ${d.hidden ? 'checked' : ''}> Ocultar del mapa (por ejemplo, si es de un vecino)</label>
     ${d.role === 'bridge' ? '' : `<label class="inline"><input type="checkbox" id="dmute" ${d.mute ? 'checked' : ''}> 🔕 Sin avisos de conexión
       <span class="mut">(no te avisa si deja de oírse; útil para los que están lejos y la pierden de vez en cuando)</span></label>`}

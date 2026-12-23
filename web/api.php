@@ -334,7 +334,7 @@ function devices_merged(): array {
     foreach ($rows as &$r) {
         $r['foreign'] = is_foreign($r['pan'], $home);
         $r['ghost'] = $r['name'] === '' && in_array($r['role'], ['unknown', ''], true)
-            && (int)$r['rx_total'] + (int)$r['to_total'] < GHOST_MIN;
+            && ((int)$r['rx_total'] + (int)$r['to_total'] < GHOST_MIN || (int)$r['rx_total'] === 0);
         $r['rx_24h'] = (int)($day[$r['addr']]['rx'] ?? 0);
         $r['relayed_24h'] = (int)($day[$r['addr']]['relayed'] ?? 0);
         $r['called_24h'] = (int)($day[$r['addr']]['called'] ?? 0);
