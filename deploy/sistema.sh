@@ -3,7 +3,8 @@
 # Lo ejecuta instalar.sh; también se puede lanzar a mano:  sudo bash /opt/tadaa/deploy/sistema.sh
 #
 #  1. WiFi sin ahorro de energía (en la Zero 2 a veces se duerme y no vuelve).
-#  2. Vigilante de red: sin conexión 5 min -> reinicia la WiFi; 15 min sin ver ni el router -> reinicia la Raspberry.
+#  2. Vigilante de red: sin conexión 2 min -> reinicia la WiFi; 4 min sin ver el router -> recarga el controlador;
+#     8 min -> reinicia la Raspberry.
 #  3. Vigilante de hardware: si el sistema se cuelga del todo, el chip la reinicia en ~15 s.
 #  4. Arranque sin escritorio (libera la mayor parte de los 512 MB de RAM). Connect sigue con su terminal remoto.
 #  5. Registro del sistema persistente (50 MB máx.) para ver qué pasó antes de un corte.
